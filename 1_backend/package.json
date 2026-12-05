@@ -6,6 +6,7 @@
   "scripts": {
     "start": "nodemon ./app/server.ts",
     "build": "shx rm -rf build && tsc",
+    "test:unit": "NODE_ENV=test ts-mocha --exit -p tsconfig.json \"tests/**/*.spec.ts\" --timeout 5000",
     "test-only": "NODE_ENV=test ts-mocha --exit -p tsconfig.json \"app/**/**/*.spec.ts\" --timeout 5000",
     "test-only-ci": "NODE_ENV=test ts-mocha --exit -p tsconfig.json --reporter mocha-junit-reporter \"app/**/**/*.spec.ts\" --timeout 5000",
     "test": "npm run create-test-db && npm run test-only",
