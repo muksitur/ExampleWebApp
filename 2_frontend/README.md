@@ -10,6 +10,9 @@ npm install
 npm run start
 ```
 
+The `serve` command starts the React application in `react/`. The existing Vue
+application files remain in `src/`.
+
 ### Lints and fixes files
 ```
 npm run lint
