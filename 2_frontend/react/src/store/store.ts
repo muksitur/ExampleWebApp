@@ -1,4 +1,4 @@
-import axios from "axios";
+import axios, { type AxiosResponse } from "axios";
 import { createStore, type Dispatch } from "redux";
 
 const baseUrl = "/example/v1";
@@ -65,11 +65,56 @@ export const store = createStore(reducer);
 export type RootState = ReturnType<typeof store.getState>;
 type AppDispatch = Dispatch<AppAction>;
 
+type CrudResource = "todo" | "story" | "task";
+type CrudOperation = "create" | "read" | "update" | "delete";
+type ListResponse<T> = { data: T[] };
+type EntityResponse<T> = { message: string; object: T };
+
 function errorMessage(error: unknown): string {
 	if (axios.isAxiosError(error)) {
 		return error.response?.data?.message ?? error.message;
 	}
 	return error instanceof Error ? error.message : "An unexpected error occurred";
+}
+
+function responseMessage(data: unknown): string | undefined {
+	if (data && typeof data === "object") {
+		const message = Reflect.get(data, "message");
+		if (typeof message === "string") {
+			return message;
+		}
+	}
+	return undefined;
+}
+
+async function logCrudRequest<T>(
+	resource: CrudResource,
+	operation: CrudOperation,
+	request: () => Promise<AxiosResponse<T>>
+): Promise<AxiosResponse<T>> {
+	try {
+		const response = await request();
+		const message = `[CRUD] ${resource} ${operation}`;
+		const responseText = responseMessage(response.data);
+		if (response.status < 400) {
+			console.log(`${message} succeeded`, {
+				status: response.status,
+				message: responseText,
+			});
+		} else {
+			console.error(`${message} failed`, {
+				status: response.status,
+				message: responseText,
+			});
+		}
+		return response;
+	} catch (error) {
+		console.error(`[CRUD] ${resource} ${operation} failed`, {
+			status: axios.isAxiosError(error) ? error.response?.status : undefined,
+			message: errorMessage(error),
+		});
+		throw error;
+	}
 }
 
 async function reportResult(
@@ -94,7 +139,9 @@ async function reportResult(
 
 export function loadTodos(dispatch: AppDispatch = store.dispatch) {
 	return reportResult(dispatch, async () => {
-		const response = await axios.get(`${baseUrl}/todo/read-all`);
+		const response = await logCrudRequest<ListResponse<Todo>>("todo", "read", () =>
+			axios.get(`${baseUrl}/todo/read-all`)
+		);
 		dispatch({ type: "todos/loaded", payload: response.data.data });
 	});
 }
@@ -102,8 +149,12 @@ export function loadTodos(dispatch: AppDispatch = store.dispatch) {
 export function loadStoriesAndTasks(dispatch: AppDispatch = store.dispatch) {
 	return reportResult(dispatch, async () => {
 		const [stories, tasks] = await Promise.all([
-			axios.get(`${baseUrl}/story/read-all`),
-			axios.get(`${baseUrl}/task/read-all`),
+			logCrudRequest<ListResponse<Story>>("story", "read", () =>
+				axios.get(`${baseUrl}/story/read-all`)
+			),
+			logCrudRequest<ListResponse<Task>>("task", "read", () =>
+				axios.get(`${baseUrl}/task/read-all`)
+			),
 		]);
 		dispatch({ type: "stories/loaded", payload: stories.data.data });
 		dispatch({ type: "tasks/loaded", payload: tasks.data.data });
@@ -116,8 +167,12 @@ export function createTodo(values: { name: string; description: string }) {
 			Name: values.name,
 		};
 		if (values.description) payload.Description = values.description;
-		const response = await axios.post(`${baseUrl}/todo`, payload);
-		const todos = await axios.get(`${baseUrl}/todo/read-all`);
+		const response = await logCrudRequest<EntityResponse<Todo>>("todo", "create", () =>
+			axios.post(`${baseUrl}/todo`, payload)
+		);
+		const todos = await logCrudRequest<ListResponse<Todo>>("todo", "read", () =>
+			axios.get(`${baseUrl}/todo/read-all`)
+		);
 		store.dispatch({ type: "todos/loaded", payload: todos.data.data });
 		return response.data.message;
 	});
@@ -132,8 +187,12 @@ export function updateTodo(
 			Name: values.name,
 		};
 		if (values.description) payload.Description = values.description;
-		const response = await axios.put(`${baseUrl}/todo/${uuid}`, payload);
-		const todos = await axios.get(`${baseUrl}/todo/read-all`);
+		const response = await logCrudRequest<EntityResponse<Todo>>("todo", "update", () =>
+			axios.put(`${baseUrl}/todo/${uuid}`, payload)
+		);
+		const todos = await logCrudRequest<ListResponse<Todo>>("todo", "read", () =>
+			axios.get(`${baseUrl}/todo/read-all`)
+		);
 		store.dispatch({ type: "todos/loaded", payload: todos.data.data });
 		return response.data.message;
 	});
@@ -141,8 +200,12 @@ export function updateTodo(
 
 export function deleteTodo(uuid: string) {
 	return reportResult(store.dispatch, async () => {
-		const response = await axios.delete(`${baseUrl}/todo/${uuid}`);
-		const todos = await axios.get(`${baseUrl}/todo/read-all`);
+		const response = await logCrudRequest<EntityResponse<Todo>>("todo", "delete", () =>
+			axios.delete(`${baseUrl}/todo/${uuid}`)
+		);
+		const todos = await logCrudRequest<ListResponse<Todo>>("todo", "read", () =>
+			axios.get(`${baseUrl}/todo/read-all`)
+		);
 		store.dispatch({ type: "todos/loaded", payload: todos.data.data });
 		return response.data.message;
 	});
@@ -153,17 +216,25 @@ export function createStoryWithTasks(values: {
 	tasks: { name: string; estimate: number }[];
 }) {
 	return reportResult(store.dispatch, async () => {
-		const story = await axios.post(`${baseUrl}/story`, { Name: values.name });
+		const story = await logCrudRequest<EntityResponse<Story>>("story", "create", () =>
+			axios.post(`${baseUrl}/story`, { Name: values.name })
+		);
 		for (const task of values.tasks) {
-			await axios.post(`${baseUrl}/task`, {
-				Name: task.name,
-				Estimate: task.estimate,
-				StoryUUID: story.data.object.UUID,
-			});
+			await logCrudRequest<EntityResponse<Task>>("task", "create", () =>
+				axios.post(`${baseUrl}/task`, {
+					Name: task.name,
+					Estimate: task.estimate,
+					StoryUUID: story.data.object.UUID,
+				})
+			);
 		}
 		const [stories, tasks] = await Promise.all([
-			axios.get(`${baseUrl}/story/read-all`),
-			axios.get(`${baseUrl}/task/read-all`),
+			logCrudRequest<ListResponse<Story>>("story", "read", () =>
+				axios.get(`${baseUrl}/story/read-all`)
+			),
+			logCrudRequest<ListResponse<Task>>("task", "read", () =>
+				axios.get(`${baseUrl}/task/read-all`)
+			),
 		]);
 		store.dispatch({ type: "stories/loaded", payload: stories.data.data });
 		store.dispatch({ type: "tasks/loaded", payload: tasks.data.data });
@@ -176,13 +247,21 @@ export function deleteStory(uuid: string) {
 		const relatedTasks = store
 			.getState()
 			.tasks.filter((task) => task.StoryUUID === uuid);
-		const response = await axios.delete(`${baseUrl}/story/${uuid}`);
+		const response = await logCrudRequest<EntityResponse<Story>>("story", "delete", () =>
+			axios.delete(`${baseUrl}/story/${uuid}`)
+		);
 		for (const task of relatedTasks) {
-			await axios.delete(`${baseUrl}/task/${task.UUID}`);
+			await logCrudRequest<EntityResponse<Task>>("task", "delete", () =>
+				axios.delete(`${baseUrl}/task/${task.UUID}`)
+			);
 		}
 		const [stories, tasks] = await Promise.all([
-			axios.get(`${baseUrl}/story/read-all`),
-			axios.get(`${baseUrl}/task/read-all`),
+			logCrudRequest<ListResponse<Story>>("story", "read", () =>
+				axios.get(`${baseUrl}/story/read-all`)
+			),
+			logCrudRequest<ListResponse<Task>>("task", "read", () =>
+				axios.get(`${baseUrl}/task/read-all`)
+			),
 		]);
 		store.dispatch({ type: "stories/loaded", payload: stories.data.data });
 		store.dispatch({ type: "tasks/loaded", payload: tasks.data.data });

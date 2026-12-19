@@ -5,8 +5,23 @@ import { validateReqBody, validateUuid } from '../tools/validator';
 import asyncHandler from 'express-async-handler';
 import { v4 as uuidv4 } from 'uuid';
 import { storyWorker } from '../tools/cronjobs';
+import type { RequestHandler } from 'express';
 
-export const createStory = asyncHandler(async(req, res, next) => {
+function logStoryOperation(operation: string, handler: RequestHandler): RequestHandler {
+	return (req, res, next) => {
+		res.once('finish', () => {
+			const message = `[CRUD] story ${operation} (status=${res.statusCode})`;
+			if (res.statusCode < 400) {
+				console.log(`${message} succeeded`);
+			} else {
+				console.error(`${message} failed`);
+			}
+		});
+		handler(req, res, next);
+	};
+}
+
+export const createStory = logStoryOperation('create', asyncHandler(async(req, res, next) => {
 	// check the request body is valid
 	const validReqBodyAttributes: string[] = [ATTR_NAME];
 	const obj = validateReqBody(validReqBodyAttributes, req.body, res);
@@ -16,9 +31,9 @@ export const createStory = asyncHandler(async(req, res, next) => {
 	const story = await Stories.create(obj);
 	res.status(200).send({ message: "Story created successfully", object: story});
     await storyWorker(story);
-});
+}));
 
-export const deleteStoryByName = asyncHandler(async(req, res, next) => {
+export const deleteStoryByName = logStoryOperation('delete', asyncHandler(async(req, res, next) => {
 	// check the request body is valid
 	const validReqBodyAttributes: string[] = [ATTR_NAME];
 	const obj = validateReqBody(validReqBodyAttributes, req.body, res);
@@ -27,9 +42,9 @@ export const deleteStoryByName = asyncHandler(async(req, res, next) => {
 	const objectFound = await checkIfExists(Name, ATTR_NAME, ATTR_STORY, obj, res);
 	await Stories.destroy({ where: objectFound });
 	res.status(200).send({ message: "Story deleted successfully", object: objectFound});
-});
+}));
 
-export const deleteStoryByUuid = asyncHandler(async(req, res, next) => {
+export const deleteStoryByUuid = logStoryOperation('delete', asyncHandler(async(req, res, next) => {
 	const { uuidStory } = req.params;
 	// check the uuid is valid
 	const validUuid = validateUuid(uuidStory, res);
@@ -37,9 +52,9 @@ export const deleteStoryByUuid = asyncHandler(async(req, res, next) => {
 	const objectFound = await checkIfExists(validUuid, ATTR_UUID, ATTR_STORY, { UUID: validUuid }, res);
 	await Stories.destroy({ where: objectFound });
 	res.status(200).send({ message: "Story deleted successfully", object: objectFound});
-});
+}));
 
-export const readStoryByUuid = asyncHandler(async(req, res, next) => {
+export const readStoryByUuid = logStoryOperation('read', asyncHandler(async(req, res, next) => {
 	const { uuidStory } = req.params;
 	// check the uuid is valid
 	const validUuid = validateUuid(uuidStory, res);
@@ -47,9 +62,9 @@ export const readStoryByUuid = asyncHandler(async(req, res, next) => {
 	const objectFound = await checkIfExists(validUuid, ATTR_UUID, ATTR_STORY, { UUID: validUuid }, res);
 	const storyObj = await Stories.findOne({ where: objectFound });
 	res.status(200).send({ object: storyObj });
-});
+}));
 
-export const readAllStory = asyncHandler(async(req, res, next) => {
+export const readAllStory = logStoryOperation('read', asyncHandler(async(req, res, next) => {
 	const allStories = await Stories.findAll();
 	res.status(200).send({ data: allStories });
-});
+}));
