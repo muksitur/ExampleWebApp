@@ -4,5 +4,6 @@
 .env.*
 !.env.example
 **/build/
+pdf-jobs/
 2_frontend/dist/
 2_frontend/dist-react/

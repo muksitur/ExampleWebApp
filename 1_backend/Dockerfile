@@ -13,6 +13,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build --chown=node:node /app/build ./build
+RUN mkdir -p /var/lib/example/pdf-jobs && chown -R node:node /var/lib/example
 USER node
 EXPOSE 4800
 CMD ["node", "build/app/server.js"]

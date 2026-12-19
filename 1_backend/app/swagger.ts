@@ -17,6 +17,10 @@ export const swaggerDefinition: OAS3Definition = {
 		{
 			name: 'todo',
 			description: 'Todo related routes.'
+		},
+		{
+			name: 'pdf',
+			description: 'Background PDF generation jobs.'
 		}
 	],
 	security: [

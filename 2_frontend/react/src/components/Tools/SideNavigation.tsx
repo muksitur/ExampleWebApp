@@ -5,6 +5,7 @@ const links = [
 	{ title: "About", icon: "ⓘ", path: "/about" },
 	{ title: "Todos", icon: "✓", path: "/todos" },
 	{ title: "Stories", icon: "▤", path: "/stories" },
+	{ title: "PDF Request", icon: "↓", path: "/pdf-request" },
 ];
 
 export default function SideNavigation() {

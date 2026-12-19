@@ -1,8 +1,11 @@
 # Docker and Minikube workflow
 
 This setup runs the React frontend, Express API, and MySQL database as separate
-services. Minikube runs three frontend replicas behind a LoadBalancer, one API
-replica, and one persistent MySQL pod (five pods total).
+services, plus a persistent RabbitMQ broker and a PDF worker. The worker
+generates the requested PDF, stores it on shared persistent storage, and the
+frontend downloads it through the API. Minikube runs three frontend replicas
+behind a LoadBalancer, one API replica, one MySQL pod, one RabbitMQ pod, and one
+PDF worker (seven application pods total).
 
 ## 1. Install the local tools
 
@@ -34,20 +37,30 @@ root `.gitignore` excludes `.env` files) before starting the API.
 ## 2. Run locally with Docker Compose (optional)
 
 From the repository root, create a local environment file and enter two
-different passwords when prompted. Keep `.env` private; it is ignored by Git.
+different database passwords and a separate RabbitMQ password when prompted.
+Keep `.env` private; it is ignored by Git.
 
 ```sh
 umask 077
 read -rsp "Application database password: " DB_PASSWORD; printf '\n'
 read -rsp "MySQL root password: " MYSQL_ROOT_PASSWORD; printf '\n'
-printf 'DB_PASSWORD=%s\nMYSQL_ROOT_PASSWORD=%s\n' "$DB_PASSWORD" "$MYSQL_ROOT_PASSWORD" > .env
-unset DB_PASSWORD MYSQL_ROOT_PASSWORD
+read -rsp "RabbitMQ password: " RABBITMQ_PASSWORD; printf '\n'
+printf 'DB_PASSWORD=%s\nMYSQL_ROOT_PASSWORD=%s\nRABBITMQ_USER=pdfworker\nRABBITMQ_PASSWORD=%s\n' \
+  "$DB_PASSWORD" "$MYSQL_ROOT_PASSWORD" "$RABBITMQ_PASSWORD" > .env
+unset DB_PASSWORD MYSQL_ROOT_PASSWORD RABBITMQ_PASSWORD
 docker compose up --build
 ```
 
 Visit <http://localhost:4802>. The frontend proxies API calls to the backend,
 and Docker Compose waits for MySQL and the API health checks before starting
 dependent services.
+
+The PDF request page queues jobs in RabbitMQ. The worker is started with the
+rest of the stack, generates the PDF, and saves it to the shared `pdf-job-data`
+volume. The frontend polls the API and downloads the PDF when the worker marks
+the job ready. Failed jobs are retried three times, then moved to the durable
+`pdf-requests.failed` queue. RabbitMQ's database is stored in the named
+`rabbitmq-data` volume.
 
 Useful Compose commands:
 
@@ -59,8 +72,9 @@ docker compose restart example-backend
 docker compose down
 ```
 
-`docker compose down` keeps the named database volume. To permanently erase
-local database data, use `docker compose down -v`.
+`docker compose down` keeps the named database and RabbitMQ volumes. To
+permanently erase local database and queued-job data, use
+`docker compose down -v`.
 
 ## 3. Create Docker Hub repositories and publish images
 
@@ -71,10 +85,10 @@ into source files:
 
 ```sh
 docker login --username muksitur
-docker build -t muksitur/example-backend:1.0.1 -f 1_backend/Dockerfile 1_backend
-docker build -t muksitur/example-frontend:0.1.6 -f 2_frontend/Dockerfile 2_frontend
-docker push muksitur/example-backend:1.0.1
-docker push muksitur/example-frontend:0.1.6
+docker build -t muksitur/example-backend:1.0.3 -f 1_backend/Dockerfile 1_backend
+docker build -t muksitur/example-frontend:0.1.8 -f 2_frontend/Dockerfile 2_frontend
+docker push muksitur/example-backend:1.0.3
+docker push muksitur/example-frontend:0.1.8
 ```
 
 The Kubernetes manifests use those same image names and tags. If you publish
@@ -85,8 +99,8 @@ To test Minikube before publishing, skip `docker login` and `docker push`, and
 load the locally built images into Minikube after starting the cluster:
 
 ```sh
-minikube image load muksitur/example-backend:1.0.1
-minikube image load muksitur/example-frontend:0.1.6
+minikube image load muksitur/example-backend:1.0.3
+minikube image load muksitur/example-frontend:0.1.8
 ```
 
 The manifests use `IfNotPresent`, so Kubernetes uses those loaded images. A
@@ -137,6 +151,20 @@ kubectl --context=example-k8s -n example create secret generic example-db \
 unset DB_PASSWORD MYSQL_ROOT_PASSWORD
 ```
 
+Create the RabbitMQ credential file locally. It is Git-ignored; keep it private
+and back it up securely because the RabbitMQ password must continue to match
+its persistent data directory:
+
+```sh
+mkdir -p rabbitmq
+if [ ! -s rabbitmq/.env ]; then
+  (umask 077; printf 'RABBITMQ_USER=pdfworker\nRABBITMQ_PASSWORD=%s\n' \
+    "$(openssl rand -hex 24)" > rabbitmq/.env)
+fi
+kubectl --context=example-k8s -n example create secret generic rabbitmq-auth \
+  --from-env-file=rabbitmq/.env --dry-run=client -o yaml | kubectl --context=example-k8s apply -f -
+```
+
 For the first deployment, use a new Minikube cluster or ensure the
 `example-db` secret has the same passwords used when the MySQL data volume was
 initialized. Changing the Secret does not change credentials inside an
@@ -148,7 +176,9 @@ already-initialized MySQL data directory.
 kubectl --context=example-k8s apply -f k8s/example-stack.yaml
 kubectl --context=example-k8s -n example get pods -w
 kubectl --context=example-k8s -n example rollout status statefulset/mysql --timeout=5m
+kubectl --context=example-k8s -n example rollout status statefulset/rabbitmq --timeout=5m
 kubectl --context=example-k8s -n example rollout status deployment/example-backend --timeout=5m
+kubectl --context=example-k8s -n example rollout status deployment/example-pdf-worker --timeout=5m
 kubectl --context=example-k8s -n example rollout status deployment/example-frontend --timeout=5m
 kubectl --context=example-k8s -n example get deployments,services,pvc
 ```
@@ -194,6 +224,13 @@ backend and frontend pods; Loki retains them for seven days. The frontend
 reports its browser-side CRUD outcomes to its own Nginx pod log, so both
 services' CRUD messages appear in Grafana and remain available with `kubectl
 logs`.
+
+The **PDF Request** page queues a job without requiring user input. The backend
+returns HTTP 202 after RabbitMQ confirms the durable job. The worker
+generates an exactly 10,000,000-byte PDF and writes it to the `pdf-job-data`
+persistent volume. The frontend polls the status API and downloads the file
+when ready. Job status and generated PDFs survive pod restarts and routine
+deployments; they are retained until manually removed.
 
 Create the Grafana admin Secret once before applying the monitoring stack. This
 creates a local-only random password and does not display it:
@@ -258,6 +295,8 @@ ignored by Git; back it up securely if you want to retain the Grafana password.
 kubectl --context=example-k8s -n example get pods -o wide
 kubectl --context=example-k8s -n example describe pod <pod-name>
 kubectl --context=example-k8s -n example logs deployment/example-backend
+kubectl --context=example-k8s -n example logs deployment/example-pdf-worker
+kubectl --context=example-k8s -n example logs statefulset/rabbitmq
 kubectl --context=example-k8s -n example logs statefulset/mysql
 kubectl --context=example-k8s -n example get events --sort-by=.lastTimestamp
 ```
@@ -268,6 +307,7 @@ After pushing new image tags, change those tags in the manifest and re-apply:
 kubectl --context=example-k8s apply -f k8s/example-stack.yaml
 kubectl --context=example-k8s -n example rollout status deployment/example-frontend
 kubectl --context=example-k8s -n example rollout status deployment/example-backend
+kubectl --context=example-k8s -n example rollout status deployment/example-pdf-worker
 kubectl --context=example-k8s -n example rollout undo deployment/example-frontend
 ```
 
@@ -277,17 +317,21 @@ Stop the cluster but keep its data:
 minikube stop --profile=example-k8s
 minikube start --profile=example-k8s
 kubectl --context=example-k8s -n example get pvc mysql-data-mysql-0
+kubectl --context=example-k8s -n example get pvc rabbitmq-data-rabbitmq-0
+kubectl --context=example-k8s -n example get pvc pdf-job-data
 ```
 
 Persistence was verified by stopping and restarting `example-k8s`: the MySQL
 claim remained bound and the existing database tables/data were still present.
+RabbitMQ stores durable PDF jobs on its own persistent claim; the `pdf-job-data`
+claim retains generated PDFs and their status records.
 The application data belongs to this profile, so if it appears missing, first
 check that commands target `example-k8s` rather than the separate `minikube`
 profile. Stopping the profile preserves its data; deleting the namespace or
 Minikube profile does not.
 
-Remove this stack and its database storage (this permanently deletes its
-database):
+Remove this stack and its persistent application data (this permanently deletes
+the database, queued jobs, and generated PDFs):
 
 ```sh
 kubectl --context=example-k8s delete namespace example

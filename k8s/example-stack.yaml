@@ -4,6 +4,17 @@ metadata:
   name: example
 ---
 apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pdf-job-data
+  namespace: example
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: mysql-headless
@@ -104,6 +115,101 @@ spec:
           requests:
             storage: 2Gi
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-headless
+  namespace: example
+spec:
+  clusterIP: None
+  selector:
+    app: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: amqp
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: example
+spec:
+  selector:
+    app: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: amqp
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  namespace: example
+spec:
+  serviceName: rabbitmq-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4.2-management-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: amqp
+              containerPort: 5672
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-auth
+                  key: RABBITMQ_USER
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-auth
+                  key: RABBITMQ_PASSWORD
+          startupProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: rabbitmq-data
+              mountPath: /var/lib/rabbitmq
+  volumeClaimTemplates:
+    - metadata:
+        name: rabbitmq-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -120,6 +226,14 @@ spec:
         app: example-backend
     spec:
       initContainers:
+        - name: prepare-pdf-storage
+          image: busybox:1.36
+          command: ["sh", "-c", "chown 1000:1000 /var/lib/example/pdf-jobs && chmod 770 /var/lib/example/pdf-jobs"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: pdf-job-data
+              mountPath: /var/lib/example/pdf-jobs
         - name: wait-for-mysql
           image: mysql:8.0
           command:
@@ -134,7 +248,7 @@ spec:
                   key: MYSQL_ROOT_PASSWORD
       containers:
         - name: backend
-          image: muksitur/example-backend:1.0.1
+          image: muksitur/example-backend:1.0.3
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -153,6 +267,22 @@ spec:
                 secretKeyRef:
                   name: example-db
                   key: DB_PASSWORD
+            - name: RABBITMQ_HOST
+              value: rabbitmq
+            - name: RABBITMQ_PORT
+              value: "5672"
+            - name: RABBITMQ_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-auth
+                  key: RABBITMQ_USER
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-auth
+                  key: RABBITMQ_PASSWORD
+            - name: PDF_STORAGE_DIR
+              value: /var/lib/example/pdf-jobs
           startupProbe:
             httpGet:
               path: /example/v1/healthz
@@ -175,6 +305,13 @@ spec:
               memory: 128Mi
             limits:
               memory: 512Mi
+          volumeMounts:
+            - name: pdf-job-data
+              mountPath: /var/lib/example/pdf-jobs
+      volumes:
+        - name: pdf-job-data
+          persistentVolumeClaim:
+            claimName: pdf-job-data
 ---
 apiVersion: v1
 kind: Service
@@ -193,6 +330,66 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: example-pdf-worker
+  namespace: example
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: example-pdf-worker
+  template:
+    metadata:
+      labels:
+        app: example-pdf-worker
+    spec:
+      initContainers:
+        - name: prepare-pdf-storage
+          image: busybox:1.36
+          command: ["sh", "-c", "chown 1000:1000 /var/lib/example/pdf-jobs && chmod 770 /var/lib/example/pdf-jobs"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: pdf-job-data
+              mountPath: /var/lib/example/pdf-jobs
+      containers:
+        - name: pdf-worker
+          image: muksitur/example-backend:1.0.3
+          imagePullPolicy: IfNotPresent
+          command: ["node", "build/app/pdf-worker.js"]
+          env:
+            - name: RABBITMQ_HOST
+              value: rabbitmq
+            - name: RABBITMQ_PORT
+              value: "5672"
+            - name: RABBITMQ_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-auth
+                  key: RABBITMQ_USER
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-auth
+                  key: RABBITMQ_PASSWORD
+            - name: PDF_STORAGE_DIR
+              value: /var/lib/example/pdf-jobs
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: pdf-job-data
+              mountPath: /var/lib/example/pdf-jobs
+      volumes:
+        - name: pdf-job-data
+          persistentVolumeClaim:
+            claimName: pdf-job-data
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: example-frontend
   namespace: example
 spec:
@@ -207,7 +404,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: muksitur/example-frontend:0.1.6
+          image: muksitur/example-frontend:0.1.9
           imagePullPolicy: IfNotPresent
           env:
             - name: BACKEND_UPSTREAM

@@ -16,18 +16,41 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  rabbitmq:
+    image: rabbitmq:4.2-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
   example-backend:
     build:
       context: ./1_backend
-    image: muksitur/example-backend:1.0.1
+    image: muksitur/example-backend:1.0.3
     environment:
       PORT: 4800
       DB_HOST: mysql
       DB_USER: example
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_NAME: Test
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      PDF_STORAGE_DIR: /var/lib/example/pdf-jobs
+    volumes:
+      - pdf-job-data:/var/lib/example/pdf-jobs
     depends_on:
       mysql:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:4800/example/v1/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
@@ -37,10 +60,27 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  example-pdf-worker:
+    build:
+      context: ./1_backend
+    image: muksitur/example-backend:1.0.3
+    command: ["node", "build/app/pdf-worker.js"]
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      PDF_STORAGE_DIR: /var/lib/example/pdf-jobs
+    volumes:
+      - pdf-job-data:/var/lib/example/pdf-jobs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
   example-frontend:
     build:
       context: ./2_frontend
-    image: muksitur/example-frontend:0.1.6
+    image: muksitur/example-frontend:0.1.9
     ports:
       - "4802:80"
     environment:
@@ -52,3 +92,5 @@ services:
 
 volumes:
   mysql-data:
+  rabbitmq-data:
+  pdf-job-data:

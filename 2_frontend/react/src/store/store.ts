@@ -23,6 +23,20 @@ export interface Task {
 	Status: string;
 }
 
+export type PdfJobStatus = "queued" | "processing" | "ready" | "failed";
+
+export interface PdfRequestResponse {
+	requestId: string;
+	status: PdfJobStatus;
+	message: string;
+}
+
+export interface PdfStatusResponse {
+	requestId: string;
+	status: PdfJobStatus;
+	message?: string;
+}
+
 export interface AppState {
 	todos: Todo[];
 	stories: Story[];
@@ -70,11 +84,31 @@ type CrudOperation = "create" | "read" | "update" | "delete";
 type ListResponse<T> = { data: T[] };
 type EntityResponse<T> = { message: string; object: T };
 
-function errorMessage(error: unknown): string {
+export function getApiErrorMessage(error: unknown): string {
 	if (axios.isAxiosError(error)) {
 		return error.response?.data?.message ?? error.message;
 	}
 	return error instanceof Error ? error.message : "An unexpected error occurred";
+}
+
+export async function createPdfRequest(): Promise<PdfRequestResponse> {
+	const response = await axios.post<PdfRequestResponse>(`${baseUrl}/pdf-requests`);
+	return response.data;
+}
+
+export async function getPdfRequestStatus(requestId: string): Promise<PdfStatusResponse> {
+	const response = await axios.get<PdfStatusResponse>(
+		`${baseUrl}/pdf-requests/${encodeURIComponent(requestId)}`
+	);
+	return response.data;
+}
+
+export async function downloadPdfRequest(requestId: string): Promise<Blob> {
+	const response = await axios.get<Blob>(
+		`${baseUrl}/pdf-requests/${encodeURIComponent(requestId)}/download`,
+		{ responseType: "blob" }
+	);
+	return response.data;
 }
 
 function responseMessage(data: unknown): string | undefined {
@@ -143,7 +177,7 @@ async function logCrudRequest<T>(
 		return response;
 	} catch (error) {
 		const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-		const messageText = errorMessage(error);
+		const messageText = getApiErrorMessage(error);
 		console.error(`[CRUD] ${resource} ${operation} failed`, {
 			status,
 			message: messageText,
@@ -168,7 +202,7 @@ async function reportResult(
 	} catch (error) {
 		dispatch({
 			type: "toast/show",
-			payload: { message: errorMessage(error), kind: "error" },
+			payload: { message: getApiErrorMessage(error), kind: "error" },
 		});
 	}
 }
