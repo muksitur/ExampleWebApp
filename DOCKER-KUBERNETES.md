@@ -71,10 +71,10 @@ into source files:
 
 ```sh
 docker login --username muksitur
-docker build -t muksitur/example-backend:1.0.0 -f 1_backend/Dockerfile 1_backend
-docker build -t muksitur/example-frontend:0.1.0 -f 2_frontend/Dockerfile 2_frontend
-docker push muksitur/example-backend:1.0.0
-docker push muksitur/example-frontend:0.1.0
+docker build -t muksitur/example-backend:1.0.1 -f 1_backend/Dockerfile 1_backend
+docker build -t muksitur/example-frontend:0.1.6 -f 2_frontend/Dockerfile 2_frontend
+docker push muksitur/example-backend:1.0.1
+docker push muksitur/example-frontend:0.1.6
 ```
 
 The Kubernetes manifests use those same image names and tags. If you publish
@@ -85,8 +85,8 @@ To test Minikube before publishing, skip `docker login` and `docker push`, and
 load the locally built images into Minikube after starting the cluster:
 
 ```sh
-minikube image load muksitur/example-backend:1.0.0
-minikube image load muksitur/example-frontend:0.1.0
+minikube image load muksitur/example-backend:1.0.1
+minikube image load muksitur/example-frontend:0.1.6
 ```
 
 The manifests use `IfNotPresent`, so Kubernetes uses those loaded images. A
@@ -177,7 +177,82 @@ browser. The LoadBalancer sends traffic to the three frontend pods; Nginx
 forwards `/example/` API requests to the internal backend Service. MySQL is
 not exposed outside the cluster.
 
+For this `example-k8s` profile, the current application LoadBalancer URL is
+[http://10.106.47.6/](http://10.106.47.6/). Open it while the profile is
+running and `minikube tunnel --profile=example-k8s` is active. If the address
+changes, check the `EXTERNAL-IP` of the `example-frontend` Service above.
+
 ## 6. Observe, update, and clean up
+
+### Grafana Kubernetes dashboard
+
+The monitoring stack deploys Prometheus, kube-state-metrics, and Grafana in a
+separate `monitoring` namespace. Its **Example Kubernetes** dashboard shows
+frontend/backend/MySQL readiness, pod restarts, CPU, memory, and separate
+`1_backend` and `2_frontend` CRUD log panels. Alloy collects logs from only the
+backend and frontend pods; Loki retains them for seven days. The frontend
+reports its browser-side CRUD outcomes to its own Nginx pod log, so both
+services' CRUD messages appear in Grafana and remain available with `kubectl
+logs`.
+
+Create the Grafana admin Secret once before applying the monitoring stack. This
+creates a local-only random password and does not display it:
+
+```sh
+mkdir -p monitoring
+if [ ! -s monitoring/.env ]; then
+  (umask 077; printf 'GF_SECURITY_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" > monitoring/.env)
+fi
+kubectl --context=example-k8s create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl --context=example-k8s -n monitoring create secret generic grafana-admin \
+  --from-env-file=monitoring/.env --dry-run=client -o yaml | kubectl --context=example-k8s apply -f -
+```
+
+Grafana sign-in credentials are:
+
+- **Username:** `admin`
+- **Password:** the `GF_SECURITY_ADMIN_PASSWORD` value in the local,
+  Git-ignored `monitoring/.env` file at the repository root.
+
+The cluster also stores a copy in the Kubernetes Secret `grafana-admin` in the
+`monitoring` namespace. Keep `monitoring/.env` private and back it up securely;
+routine deployments should reuse it rather than generate a new password.
+
+Apply the stack and wait for its workloads:
+
+```sh
+kubectl --context=example-k8s apply -f k8s/monitoring-stack.yaml
+kubectl --context=example-k8s -n monitoring rollout status deployment/prometheus
+kubectl --context=example-k8s -n monitoring rollout status deployment/grafana
+kubectl --context=example-k8s -n monitoring rollout status deployment/loki
+kubectl --context=example-k8s -n monitoring rollout status deployment/alloy
+```
+
+After `minikube tunnel --profile=example-k8s` is running, open the application
+at [http://10.106.47.6/](http://10.106.47.6/) and click the orange Grafana
+icon in the `2_frontend` sidebar header. Its tooltip says **Grafana dashboard**;
+the dashboard opens in a new tab at `/grafana/d/example-kubernetes/example-kubernetes`.
+Sign in as `admin` with the password in the ignored `monitoring/.env` file.
+
+If you need to open Grafana without the frontend LoadBalancer, use a local-only
+port-forward from a terminal on this computer:
+
+```sh
+kubectl --context=example-k8s -n monitoring port-forward service/grafana 3000:3000
+```
+
+While that command remains running, open
+<http://localhost:3000/d/example-kubernetes/example-kubernetes> in this
+computer's browser. The first log panel shows `[CRUD]` entries from
+`1_backend`; the second shows `[CRUD]` entries from `2_frontend`. The
+port-forward is local to this computer; press Ctrl+C in its terminal when
+finished. Prometheus, Loki, and Grafana data are stored on persistent volume
+claims. Routine manifest updates and pod rollouts preserve existing claims;
+avoid deleting PVCs or the Minikube profile if you need to retain their data.
+
+The stack requires this Secret and the `monitoring/.env` file on first
+installation. The manifest does not include credentials. `monitoring/.env` is
+ignored by Git; back it up securely if you want to retain the Grafana password.
 
 ```sh
 kubectl --context=example-k8s -n example get pods -o wide
@@ -225,10 +300,11 @@ service, add a Dockerfile, build and publish its own image, then add a
 Kubernetes Deployment and internal ClusterIP Service in
 `k8s/example-stack.yaml`. Add its environment/configuration through ConfigMaps
 or Secrets rather than baking credentials into the image. If the browser must
-call it, either route a path to its Service in `2_frontend/nginx/default.conf`
-and rebuild the frontend image, or intentionally expose it with an ingress or
-LoadBalancer. Add health probes, resource requests, and persistent storage only
-where that service needs them. Add the corresponding service to
+call it, either route a path to its Service in
+`2_frontend/nginx/default.conf.template` and rebuild the frontend image, or
+intentionally expose it with an ingress or LoadBalancer. Add health probes,
+resource requests, and persistent storage only where that service needs them.
+Add the corresponding service to
 `docker-compose.yml` for convenient local testing.
 
 Prefer one primary application service per container; the frontend, API, and

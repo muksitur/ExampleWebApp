@@ -24,9 +24,16 @@ a { color: inherit; text-decoration: none; }
 }
 .brand { display: flex; align-items: center; gap: 12px; padding: 0 12px 34px; color: white; }
 .brand-mark { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; background: #6b7ef2; font: 800 20px "Manrope", sans-serif; }
+.brand-copy { margin-right: auto; }
 .brand strong, .brand span { display: block; }
 .brand strong { font: 700 16px "Manrope", sans-serif; }
 .brand span { margin-top: 3px; color: #91a0b9; font-size: 12px; }
+.grafana-button { position: relative; display: inline-grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; border: 1px solid #40506d; border-radius: 9px; color: #ff8a65; background: #1b2b47; transition: background .15s, border-color .15s, color .15s; }
+.grafana-button svg { width: 19px; height: 19px; fill: currentColor; }
+.grafana-button:hover, .grafana-button:focus-visible { border-color: #ff8a65; color: white; background: #263656; }
+.grafana-button:focus-visible { outline: 2px solid #ff8a65; outline-offset: 2px; }
+.grafana-button::after { position: absolute; top: 50%; left: calc(100% + 10px); z-index: 5; padding: 7px 9px; border-radius: 6px; color: white; background: #0b1528; content: attr(aria-label); font-size: 11px; font-weight: 500; white-space: nowrap; opacity: 0; visibility: hidden; pointer-events: none; transform: translate(-4px, -50%); transition: opacity .15s, transform .15s, visibility .15s; }
+.grafana-button:hover::after, .grafana-button:focus-visible::after { opacity: 1; visibility: visible; transform: translate(0, -50%); }
 .sidebar nav { display: grid; gap: 8px; }
 .nav-link { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 10px; color: #aeb9ca; font-weight: 500; transition: background .15s, color .15s; }
 .nav-link:hover, .nav-link.active { color: white; background: #263656; }

@@ -19,7 +19,7 @@ services:
   example-backend:
     build:
       context: ./1_backend
-    image: muksitur/example-backend:1.0.0
+    image: muksitur/example-backend:1.0.1
     environment:
       PORT: 4800
       DB_HOST: mysql
@@ -40,9 +40,11 @@ services:
   example-frontend:
     build:
       context: ./2_frontend
-    image: muksitur/example-frontend:0.1.0
+    image: muksitur/example-frontend:0.1.6
     ports:
       - "4802:80"
+    environment:
+      BACKEND_UPSTREAM: example-backend
     depends_on:
       example-backend:
         condition: service_healthy

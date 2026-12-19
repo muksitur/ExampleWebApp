@@ -134,7 +134,7 @@ spec:
                   key: MYSQL_ROOT_PASSWORD
       containers:
         - name: backend
-          image: muksitur/example-backend:1.0.0
+          image: muksitur/example-backend:1.0.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -207,8 +207,13 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: muksitur/example-frontend:0.1.0
+          image: muksitur/example-frontend:0.1.6
           imagePullPolicy: IfNotPresent
+          env:
+            - name: BACKEND_UPSTREAM
+              value: example-backend.example.svc.cluster.local
+            - name: GRAFANA_UPSTREAM
+              value: grafana.monitoring.svc.cluster.local
           ports:
             - name: http
               containerPort: 80

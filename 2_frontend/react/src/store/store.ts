@@ -87,6 +87,37 @@ function responseMessage(data: unknown): string | undefined {
 	return undefined;
 }
 
+function forwardFrontendCrudLog(
+	resource: CrudResource,
+	operation: CrudOperation,
+	outcome: "succeeded" | "failed",
+	status: number | undefined,
+	detail?: string
+): void {
+	try {
+		const safeDetail = (detail ?? "")
+			.slice(0, 256)
+			.replace(/[^A-Za-z0-9_.-]/g, "_");
+		const query = new URLSearchParams({
+			resource,
+			operation,
+			outcome,
+			status: status === undefined ? "unknown" : String(status),
+			detail: safeDetail,
+		});
+		if (!navigator.sendBeacon(`/frontend-crud-log?${query}`)) {
+			console.error("[CRUD] frontend log could not be queued for collection", {
+				resource,
+				operation,
+				outcome,
+				status,
+			});
+		}
+	} catch (error) {
+		console.error("[CRUD] frontend log could not be forwarded for collection", error);
+	}
+}
+
 async function logCrudRequest<T>(
 	resource: CrudResource,
 	operation: CrudOperation,
@@ -101,18 +132,23 @@ async function logCrudRequest<T>(
 				status: response.status,
 				message: responseText,
 			});
+			forwardFrontendCrudLog(resource, operation, "succeeded", response.status, responseText);
 		} else {
 			console.error(`${message} failed`, {
 				status: response.status,
 				message: responseText,
 			});
+			forwardFrontendCrudLog(resource, operation, "failed", response.status, responseText);
 		}
 		return response;
 	} catch (error) {
+		const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+		const messageText = errorMessage(error);
 		console.error(`[CRUD] ${resource} ${operation} failed`, {
-			status: axios.isAxiosError(error) ? error.response?.status : undefined,
-			message: errorMessage(error),
+			status,
+			message: messageText,
 		});
+		forwardFrontendCrudLog(resource, operation, "failed", status, messageText);
 		throw error;
 	}
 }

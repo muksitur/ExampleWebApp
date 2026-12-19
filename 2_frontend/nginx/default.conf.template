@@ -1,0 +1,45 @@
+log_format frontend_crud escape=json '{"timestamp":"$time_iso8601","service":"2_frontend","message":"[CRUD] $arg_resource $arg_operation $arg_outcome (status=$arg_status) detail=$arg_detail"}';
+
+server {
+	listen 80;
+	server_name _;
+	root /usr/share/nginx/html;
+	index index.html;
+	resolver ${DNS_RESOLVER} valid=10s ipv6=off;
+
+	location = /frontend-crud-log {
+		if ($request_method != POST) {
+			return 405;
+		}
+		access_log /dev/stdout frontend_crud;
+		return 204;
+	}
+
+	location = /grafana {
+		return 308 /grafana/;
+	}
+
+	location /grafana/ {
+		set $grafana ${GRAFANA_UPSTREAM};
+		proxy_pass http://$grafana:3000;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $remote_addr;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+	}
+
+	location /example/ {
+		set $backend ${BACKEND_UPSTREAM};
+		proxy_pass http://$backend:4800;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $remote_addr;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+	}
+
+	location / {
+		try_files $uri $uri/ /index.html;
+	}
+}
