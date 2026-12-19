@@ -1,7 +1,7 @@
 import axios from "axios";
 import { createStore, type Dispatch } from "redux";
 
-const baseUrl = "http://localhost:4800/example/v1";
+const baseUrl = "/example/v1";
 
 export interface Todo {
 	UUID: string;

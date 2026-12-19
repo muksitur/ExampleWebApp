@@ -76,6 +76,16 @@ app.use((
 	res.status(500).send({ message: err.message });
 });
 
+app.get(PREFIX + '/healthz', async (_req, res) => {
+	try {
+		await connection.authenticate();
+		res.status(200).send({ status: 'ok' });
+	} catch (error) {
+		console.error('Database health check failed:', error);
+		res.status(503).send({ status: 'unavailable' });
+	}
+});
+
 connection.sync().then(() => {
 	console.log('Database synced successfully');
 	cronjobStoryTask();

@@ -10,6 +10,9 @@ npm install
 npm run start
 ```
 
+The backend reads `DB_PASSWORD` from the environment. For local development,
+set it in an ignored `1_backend/.env` file before starting the server.
+
 ### Run unit tests: start the backend server before running unit tests
 ```
 npm run test-only

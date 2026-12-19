@@ -1,0 +1,250 @@
+# Docker and Minikube workflow
+
+This setup runs the React frontend, Express API, and MySQL database as separate
+services. Minikube runs three frontend replicas behind a LoadBalancer, one API
+replica, and one persistent MySQL pod (five pods total).
+
+## 1. Install the local tools
+
+Install Docker Engine/Desktop, `kubectl`, and Minikube using the official
+instructions for your operating system:
+
+- [Docker Engine for Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
+- [kubectl installation](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/)
+- [Minikube installation](https://minikube.sigs.k8s.io/docs/start/)
+
+On Linux, Minikube can use Docker as its driver. After installation, check:
+
+```sh
+docker --version
+docker compose version
+kubectl version --client
+minikube version
+```
+
+Docker must be running. Use `sudo -A docker ...` if your Linux user does not yet
+have permission to access the Docker daemon. Adding a user to the `docker`
+group grants root-equivalent privileges; review that security implication
+before doing so.
+
+The backend now reads its MySQL password from `DB_PASSWORD`. For local
+non-containerized backend development, put this value in `1_backend/.env` (the
+root `.gitignore` excludes `.env` files) before starting the API.
+
+## 2. Run locally with Docker Compose (optional)
+
+From the repository root, create a local environment file and enter two
+different passwords when prompted. Keep `.env` private; it is ignored by Git.
+
+```sh
+umask 077
+read -rsp "Application database password: " DB_PASSWORD; printf '\n'
+read -rsp "MySQL root password: " MYSQL_ROOT_PASSWORD; printf '\n'
+printf 'DB_PASSWORD=%s\nMYSQL_ROOT_PASSWORD=%s\n' "$DB_PASSWORD" "$MYSQL_ROOT_PASSWORD" > .env
+unset DB_PASSWORD MYSQL_ROOT_PASSWORD
+docker compose up --build
+```
+
+Visit <http://localhost:4802>. The frontend proxies API calls to the backend,
+and Docker Compose waits for MySQL and the API health checks before starting
+dependent services.
+
+Useful Compose commands:
+
+```sh
+docker compose ps
+docker compose logs -f
+docker compose logs -f example-backend
+docker compose restart example-backend
+docker compose down
+```
+
+`docker compose down` keeps the named database volume. To permanently erase
+local database data, use `docker compose down -v`.
+
+## 3. Create Docker Hub repositories and publish images
+
+Create public repositories named `example-backend` and `example-frontend` in
+the Docker Hub account/organization `muksitur`. Authenticate locally; Docker
+prompts for a password or access token, which must not be committed or pasted
+into source files:
+
+```sh
+docker login --username muksitur
+docker build -t muksitur/example-backend:1.0.0 -f 1_backend/Dockerfile 1_backend
+docker build -t muksitur/example-frontend:0.1.0 -f 2_frontend/Dockerfile 2_frontend
+docker push muksitur/example-backend:1.0.0
+docker push muksitur/example-frontend:0.1.0
+```
+
+The Kubernetes manifests use those same image names and tags. If you publish
+another version, update the image tag in `k8s/example-stack.yaml` before
+applying it.
+
+To test Minikube before publishing, skip `docker login` and `docker push`, and
+load the locally built images into Minikube after starting the cluster:
+
+```sh
+minikube image load muksitur/example-backend:1.0.0
+minikube image load muksitur/example-frontend:0.1.0
+```
+
+The manifests use `IfNotPresent`, so Kubernetes uses those loaded images. A
+different machine must pull the public images from Docker Hub.
+
+## 4. Start Minikube and create the database secret
+
+This Ubuntu 20.04 host runs kernel 5.4. The current Minikube base image
+includes a `runc` version incompatible with that kernel, so use the compatible
+base image and the separate `example-k8s` profile:
+
+```sh
+minikube start --profile=example-k8s --driver=docker \
+  --container-runtime=containerd \
+  --base-image=gcr.io/k8s-minikube/kicbase:v0.0.50 \
+  --kubernetes-version=v1.37.0 --cpus=2 --memory=2200 --preload=false
+kubectl --context=example-k8s get nodes
+```
+
+The application and its database are in the `example-k8s` profile, not the
+separate `minikube` profile. Always specify `--profile=example-k8s` for
+Minikube lifecycle commands, or select it as the default profile with
+`minikube profile example-k8s`. After starting it, confirm
+`kubectl config current-context` is `example-k8s`; otherwise add
+`--context=example-k8s` to Kubernetes commands.
+
+If Kubernetes binary downloads fail from inside the Minikube node with an
+IPv6 connection error, disable IPv6 in that node and retry the same start
+command:
+
+```sh
+docker exec --user root example-k8s sysctl \
+  -w net.ipv6.conf.all.disable_ipv6=1 \
+  -w net.ipv6.conf.default.disable_ipv6=1
+minikube start --profile=example-k8s
+```
+
+Create the namespace and a Kubernetes Secret using passwords entered without
+echoing them. Do not put credentials in the YAML manifest or source control:
+
+```sh
+kubectl --context=example-k8s create namespace example
+read -rsp "Application database password: " DB_PASSWORD; printf '\n'
+read -rsp "MySQL root password: " MYSQL_ROOT_PASSWORD; printf '\n'
+kubectl --context=example-k8s -n example create secret generic example-db \
+  --from-literal=DB_PASSWORD="$DB_PASSWORD" \
+  --from-literal=MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD"
+unset DB_PASSWORD MYSQL_ROOT_PASSWORD
+```
+
+For the first deployment, use a new Minikube cluster or ensure the
+`example-db` secret has the same passwords used when the MySQL data volume was
+initialized. Changing the Secret does not change credentials inside an
+already-initialized MySQL data directory.
+
+## 5. Deploy and open the LoadBalancer
+
+```sh
+kubectl --context=example-k8s apply -f k8s/example-stack.yaml
+kubectl --context=example-k8s -n example get pods -w
+kubectl --context=example-k8s -n example rollout status statefulset/mysql --timeout=5m
+kubectl --context=example-k8s -n example rollout status deployment/example-backend --timeout=5m
+kubectl --context=example-k8s -n example rollout status deployment/example-frontend --timeout=5m
+kubectl --context=example-k8s -n example get deployments,services,pvc
+```
+
+On Linux, keep this running in a separate terminal to make Minikube's
+LoadBalancer IP reachable:
+
+```sh
+minikube tunnel --profile=example-k8s
+```
+
+Run Minikube as your normal Linux user. The tunnel may prompt for permission
+to add the host route; do not run the whole command with `sudo` or from a root
+shell, since that uses a different Minikube home and can leave root-owned files
+in your profile.
+
+Then find the frontend address:
+
+```sh
+kubectl --context=example-k8s -n example get service example-frontend
+minikube service --profile=example-k8s example-frontend -n example --url
+```
+
+Open the `EXTERNAL-IP` from the Service (or the URL printed by Minikube) in a
+browser. The LoadBalancer sends traffic to the three frontend pods; Nginx
+forwards `/example/` API requests to the internal backend Service. MySQL is
+not exposed outside the cluster.
+
+## 6. Observe, update, and clean up
+
+```sh
+kubectl --context=example-k8s -n example get pods -o wide
+kubectl --context=example-k8s -n example describe pod <pod-name>
+kubectl --context=example-k8s -n example logs deployment/example-backend
+kubectl --context=example-k8s -n example logs statefulset/mysql
+kubectl --context=example-k8s -n example get events --sort-by=.lastTimestamp
+```
+
+After pushing new image tags, change those tags in the manifest and re-apply:
+
+```sh
+kubectl --context=example-k8s apply -f k8s/example-stack.yaml
+kubectl --context=example-k8s -n example rollout status deployment/example-frontend
+kubectl --context=example-k8s -n example rollout status deployment/example-backend
+kubectl --context=example-k8s -n example rollout undo deployment/example-frontend
+```
+
+Stop the cluster but keep its data:
+
+```sh
+minikube stop --profile=example-k8s
+minikube start --profile=example-k8s
+kubectl --context=example-k8s -n example get pvc mysql-data-mysql-0
+```
+
+Persistence was verified by stopping and restarting `example-k8s`: the MySQL
+claim remained bound and the existing database tables/data were still present.
+The application data belongs to this profile, so if it appears missing, first
+check that commands target `example-k8s` rather than the separate `minikube`
+profile. Stopping the profile preserves its data; deleting the namespace or
+Minikube profile does not.
+
+Remove this stack and its database storage (this permanently deletes its
+database):
+
+```sh
+kubectl --context=example-k8s delete namespace example
+```
+
+## Add another service
+
+Keep each independently deployable service in its own container. For a new
+service, add a Dockerfile, build and publish its own image, then add a
+Kubernetes Deployment and internal ClusterIP Service in
+`k8s/example-stack.yaml`. Add its environment/configuration through ConfigMaps
+or Secrets rather than baking credentials into the image. If the browser must
+call it, either route a path to its Service in `2_frontend/nginx/default.conf`
+and rebuild the frontend image, or intentionally expose it with an ingress or
+LoadBalancer. Add health probes, resource requests, and persistent storage only
+where that service needs them. Add the corresponding service to
+`docker-compose.yml` for convenient local testing.
+
+Prefer one primary application service per container; the frontend, API, and
+database are deliberately separate here. Kubernetes scales the stateless
+frontend replicas independently. The API remains at one replica because this
+application starts in-process task/story timers; multiple API replicas could
+run duplicate background work. MySQL is a single local-learning instance, not
+a highly-available production database.
+
+## Important security and operational notes
+
+- Public Docker Hub images expose application code, never passwords. Use
+  private repositories if the code itself must not be public.
+- Kubernetes Secrets are base64-encoded by default, not encrypted just by
+  encoding. Restrict cluster access and use a production secret manager and
+  encryption-at-rest for real deployments.
+- Minikube and the included single-node database are for local learning. A
+  production cluster needs an appropriately managed database, TLS, backups,
+  monitoring, access controls, and an ingress/load-balancer solution.

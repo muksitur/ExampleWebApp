@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "serve": "vite --config react/vite.config.ts --host 0.0.0.0 --port 4802",
+    "build:react": "vite build --config react/vite.config.ts",
     "build": "vue-cli-service build",
     "test:unit": "vue-cli-service test:unit",
     "test:e2e": "vue-cli-service test:e2e",
