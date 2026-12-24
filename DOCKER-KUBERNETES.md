@@ -86,9 +86,9 @@ into source files:
 ```sh
 docker login --username muksitur
 docker build -t muksitur/example-backend:1.0.3 -f 1_backend/Dockerfile 1_backend
-docker build -t muksitur/example-frontend:0.1.8 -f 2_frontend/Dockerfile 2_frontend
+docker build -t muksitur/example-frontend:0.1.9 -f 2_frontend/Dockerfile 2_frontend
 docker push muksitur/example-backend:1.0.3
-docker push muksitur/example-frontend:0.1.8
+docker push muksitur/example-frontend:0.1.9
 ```
 
 The Kubernetes manifests use those same image names and tags. If you publish
@@ -99,8 +99,8 @@ To test Minikube before publishing, skip `docker login` and `docker push`, and
 load the locally built images into Minikube after starting the cluster:
 
 ```sh
-minikube image load muksitur/example-backend:1.0.3
-minikube image load muksitur/example-frontend:0.1.8
+minikube image load --profile=example-k8s muksitur/example-backend:1.0.3
+minikube image load --profile=example-k8s muksitur/example-frontend:0.1.9
 ```
 
 The manifests use `IfNotPresent`, so Kubernetes uses those loaded images. A
@@ -214,6 +214,72 @@ changes, check the `EXTERNAL-IP` of the `example-frontend` Service above.
 
 ## 6. Observe, update, and clean up
 
+### Redeploy backend or frontend code changes
+
+Run these commands from the repository root in the **same terminal**. They
+create a unique image tag for this deployment, update both manifests, rebuild
+and restart the Docker Compose services, then load the images and roll out the
+Kubernetes deployments. This avoids reusing an old image with Kubernetes'
+`IfNotPresent` policy. Docker Compose keeps its named volumes; do not use
+`docker compose down -v`.
+
+```sh
+# Ensure the existing Minikube profile is running; this preserves its data.
+minikube start --profile=example-k8s
+
+# Generate one unique tag and retain it in this terminal for the commands below.
+DEPLOY_TAG="$(date -u +%Y%m%d%H%M%S)"
+
+# Update backend and frontend image tags in both deployment manifests.
+sed -i -E "s#(muksitur/example-backend:)[^[:space:]]+#\\1${DEPLOY_TAG}#g; s#(muksitur/example-frontend:)[^[:space:]]+#\\1${DEPLOY_TAG}#g" docker-compose.yml k8s/example-stack.yaml
+
+# Build changed images and run the Docker Compose services.
+docker compose up -d --build
+
+# Check that the Docker services are running and healthy.
+docker compose ps
+
+# Copy the newly built backend image into the Minikube container runtime.
+minikube image load --profile=example-k8s "muksitur/example-backend:${DEPLOY_TAG}"
+
+# Copy the newly built frontend image into the Minikube container runtime.
+minikube image load --profile=example-k8s "muksitur/example-frontend:${DEPLOY_TAG}"
+
+# Apply the updated image tags and configuration to the existing cluster.
+kubectl --context=example-k8s apply -f k8s/example-stack.yaml
+
+# Wait for the backend deployment to become ready.
+kubectl --context=example-k8s -n example rollout status deployment/example-backend --timeout=5m
+
+# Wait for the PDF worker deployment to become ready.
+kubectl --context=example-k8s -n example rollout status deployment/example-pdf-worker --timeout=5m
+
+# Wait for the frontend deployment to become ready.
+kubectl --context=example-k8s -n example rollout status deployment/example-frontend --timeout=5m
+
+# Show the Minikube frontend LoadBalancer address and deployment state.
+kubectl --context=example-k8s -n example get deployments,services,pvc
+```
+
+The worker uses the backend image, so both backend and worker update together.
+If only one codebase changed, the commands still deploy both images; this keeps
+the manifests and running services consistent. No Grafana command is needed
+for application code updates.
+
+To make the Minikube LoadBalancer reachable from the host, run this in a
+**separate terminal** and leave it running. The tunnel is not required for
+building or deploying images:
+
+```sh
+# Establish the host route to Minikube LoadBalancer services.
+minikube tunnel --profile=example-k8s
+```
+
+With the tunnel active, open the `EXTERNAL-IP` shown by
+`kubectl get service example-frontend` in a browser. For this profile it is
+usually [http://10.106.47.6/](http://10.106.47.6/); verify the current address
+because it can change.
+
 ### Grafana Kubernetes dashboard
 
 The monitoring stack deploys Prometheus, kube-state-metrics, and Grafana in a
@@ -299,16 +365,6 @@ kubectl --context=example-k8s -n example logs deployment/example-pdf-worker
 kubectl --context=example-k8s -n example logs statefulset/rabbitmq
 kubectl --context=example-k8s -n example logs statefulset/mysql
 kubectl --context=example-k8s -n example get events --sort-by=.lastTimestamp
-```
-
-After pushing new image tags, change those tags in the manifest and re-apply:
-
-```sh
-kubectl --context=example-k8s apply -f k8s/example-stack.yaml
-kubectl --context=example-k8s -n example rollout status deployment/example-frontend
-kubectl --context=example-k8s -n example rollout status deployment/example-backend
-kubectl --context=example-k8s -n example rollout status deployment/example-pdf-worker
-kubectl --context=example-k8s -n example rollout undo deployment/example-frontend
 ```
 
 Stop the cluster but keep its data:
