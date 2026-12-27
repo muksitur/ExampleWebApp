@@ -248,7 +248,7 @@ spec:
                   key: MYSQL_ROOT_PASSWORD
       containers:
         - name: backend
-          image: muksitur/example-backend:1.0.3
+          image: muksitur/example-backend:mcp-1798367692705
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -353,7 +353,7 @@ spec:
               mountPath: /var/lib/example/pdf-jobs
       containers:
         - name: pdf-worker
-          image: muksitur/example-backend:1.0.3
+          image: muksitur/example-backend:mcp-1798367692705
           imagePullPolicy: IfNotPresent
           command: ["node", "build/app/pdf-worker.js"]
           env:
@@ -404,7 +404,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: muksitur/example-frontend:0.1.9
+          image: muksitur/example-frontend:mcp-1798367692705
           imagePullPolicy: IfNotPresent
           env:
             - name: BACKEND_UPSTREAM

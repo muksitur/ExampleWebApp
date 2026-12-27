@@ -4,6 +4,9 @@
 .env.*
 !.env.example
 **/build/
+mcp/node_modules/
+.mcp-runtime/
 pdf-jobs/
 2_frontend/dist/
 2_frontend/dist-react/
+/linkedin-posts-2-to-5.local.md

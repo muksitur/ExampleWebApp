@@ -188,6 +188,124 @@ tags, updating Docker Compose and Kubernetes, loading images into Minikube,
 waiting for rollouts, and running the tunnel are in
 [Redeploy backend or frontend code changes](./DOCKER-KUBERNETES.md#redeploy-backend-or-frontend-code-changes).
 
+## Local MCP operations server and CLI client
+
+The `mcp/` package contains a local Model Context Protocol server and a small
+command-line MCP client. The CLI client starts the server over stdio, calls a
+tool directly, prints its result, and exits. This path does **not** call an AI
+model and does not use Copilot credits. If you connect the MCP server to an AI
+host and ask the model to select or call tools, that model interaction may use
+credits as usual.
+
+The MCP server does **not** start automatically when the PC starts. Each
+`npm --prefix mcp run client -- ...` command starts a temporary stdio server,
+uses it for that command, and then shuts it down. You do not need to start
+`npm run server` in a separate terminal for normal CLI use. An MCP host such
+as VS Code can launch the server when configured to use it.
+
+Neither the Minikube LoadBalancer tunnel nor the application frontend/backend
+needs to be running just to start the MCP client/server. The server requires
+Node.js and the project CLI tools (`docker`, `kubectl`, and `minikube`) for the
+operations that use them. Docker-targeted tools need the Docker daemon; local
+API and database tools need the corresponding Compose services running.
+
+Run these commands from the repository root. Install and build once (repeat
+the build after changing MCP source code):
+
+```sh
+# Install the MCP client/server dependencies from its lockfile.
+npm ci --prefix mcp
+
+# Compile the MCP server and client.
+npm --prefix mcp run build
+
+# List the available MCP tools; this starts the stdio server automatically.
+npm --prefix mcp run client -- list
+
+# Check local Docker Compose containers.
+npm --prefix mcp run client -- call get_workload_health '{"target":"docker"}'
+
+# Check Kubernetes workloads and PVCs after starting the example-k8s profile.
+npm --prefix mcp run client -- call get_workload_health '{"target":"minikube"}'
+
+# Inspect allow-listed database table row counts without returning records.
+npm --prefix mcp run client -- call inspect_database '{"target":"docker"}'
+
+# Read at most 10 selected fields from a table (this can return local data).
+npm --prefix mcp run client -- call query_database_rows '{"target":"docker","table":"Todos","limit":10}'
+
+# Call an allow-listed API endpoint through the local Docker backend.
+npm --prefix mcp run client -- call api_request '{"target":"docker","action":"health"}'
+
+# Read the last 100 backend log lines from Docker Compose.
+npm --prefix mcp run client -- call get_application_logs '{"target":"docker","service":"backend","lines":100}'
+
+# Start every Docker Compose service (backend on internal port 4800,
+# frontend published at http://localhost:4802, plus databases and worker).
+npm --prefix mcp run client -- call start_local_stack '{}'
+
+# Rebuild and start the full Docker Compose stack; this also makes the frontend
+# available at http://localhost:4802. The backend's port 4800 is internal to Docker.
+npm --prefix mcp run client -- call deploy_docker_changes '{}'
+
+# Stop only the Docker Compose backend and frontend together; dependencies stay up.
+npm --prefix mcp run client -- call stop_local_app '{}'
+
+# Stop every Docker Compose service, including MySQL, RabbitMQ, and the worker.
+npm --prefix mcp run client -- call stop_local_stack '{}'
+
+# Start Minikube if needed, build/deploy images, and leave the profile running.
+npm --prefix mcp run client -- call deploy_minikube_changes '{}'
+
+# Stop the example-k8s Minikube profile without deleting the cluster or its data.
+npm --prefix mcp run client -- call stop_minikube '{}'
+```
+
+The MCP tools are deliberately constrained to this repository and the fixed
+`example-k8s` context/`example` namespace. They do not accept arbitrary shell
+commands, SQL, HTTP methods, URLs, namespaces, or Kubernetes contexts.
+Database inspection is read-only; sample queries are limited to the `Todos`,
+`Stories`, and `Tasks` tables and at most 20 rows. Sample rows can still contain
+private project data, so avoid sending them to an AI host unless that is
+appropriate.
+
+`start_local_stack` and `deploy_docker_changes` manage the Docker Compose stack;
+they do not launch host-native `npm run start` processes. Compose publishes the
+frontend at `http://localhost:4802`. The backend listens on port `4800` inside
+the Compose network and is not published directly to the host; the frontend
+proxies API requests to it. `stop_local_app` stops the Compose backend and
+frontend together, freeing the frontend's host port while leaving MySQL,
+RabbitMQ, the PDF worker, and volumes running. `stop_local_stack` stops all
+Compose services while retaining volumes. Neither stop command kills
+host-native processes started manually in `1_backend/` or `2_frontend/`; stop
+those with Ctrl+C in the terminal where each `npm run start` is running.
+
+`deploy_minikube_changes` starts the `example-k8s` profile if needed, builds
+images, updates image tags in `k8s/example-stack.yaml`, and waits for application
+rollouts. It leaves Minikube running. This can take several minutes; the CLI
+displays a waiting notice and allows up to 75 minutes for the operation. Let it
+finish before retrying. When you are done, call `stop_minikube` to stop the
+profile without deleting Kubernetes resources or persistent volumes. The
+deploy tool does not start the LoadBalancer tunnel. Run
+`minikube tunnel --profile=example-k8s` separately only when you need browser
+access to the Minikube LoadBalancer.
+
+Minikube tools that inspect or use Kubernetes require the cluster to be running
+and its `example-k8s` context to exist. To start only the existing profile
+without deploying application changes, run
+`minikube start --profile=example-k8s`; then use the `target:"minikube"`
+client examples above. The MCP client currently has no start-only Minikube
+tool. `deploy_minikube_changes` also starts the profile, but it additionally builds
+and deploys application images and edits the manifest, so use it only when you
+intend to deploy. Use `stop_minikube` after deployment if you want to power the
+profile off; this does not remove its data.
+
+If configuring another MCP-capable host, point its stdio server entry at
+`mcp/build/server.js` with the repository root as its working directory. Keep
+host configuration local if it contains machine-specific paths. Do not put
+secrets in MCP configuration or commit credentials; the server relies on your
+existing local Docker/Kubernetes authentication and ignored environment files.
+
 ## API overview
 
 All application endpoints use the `/example/v1` prefix.
