@@ -55,4 +55,60 @@ describe('PDF job storage', function () {
 		}
 		expect(error.message).to.equal('Invalid PDF request ID');
 	});
+
+	it('stores tailored source files and separate generated PDFs', async function () {
+		const cv = Buffer.from('%PDF-1.7\nsource cv');
+		const coverLetter = Buffer.from('%PDF-1.7\nsource letter');
+		const generatedCv = Buffer.from('%PDF-1.7\ntailored cv');
+		const generatedLetter = Buffer.from('%PDF-1.7\ntailored letter');
+		await store.createQueued({
+			requestId: '4f591316-9a0f-4de0-b5c8-46078f9e3ce9',
+			requestedAt: new Date().toISOString(),
+			kind: 'tailored',
+		});
+		await store.writeTailoredInputs(
+			'4f591316-9a0f-4de0-b5c8-46078f9e3ce9',
+			cv,
+			coverLetter,
+			{ jobDescription: 'A role description' }
+		);
+		await store.writeTailoredPdf('4f591316-9a0f-4de0-b5c8-46078f9e3ce9', 'cv', generatedCv);
+		await store.writeTailoredPdf('4f591316-9a0f-4de0-b5c8-46078f9e3ce9', 'cover-letter', generatedLetter);
+
+		expect(await store.getTailoredInputs('4f591316-9a0f-4de0-b5c8-46078f9e3ce9')).to.deep.equal({
+			cv,
+			coverLetter,
+			input: { jobDescription: 'A role description' },
+		});
+		expect(await store.getTailoredPdf('4f591316-9a0f-4de0-b5c8-46078f9e3ce9', 'cv')).to.deep.equal(generatedCv);
+		expect(await store.getTailoredPdf('4f591316-9a0f-4de0-b5c8-46078f9e3ce9', 'cover-letter'))
+			.to.deep.equal(generatedLetter);
+	});
+
+	it('cleans up only tailored jobs older than the retention period', async function () {
+		const now = Date.now();
+		const expiredId = '4f591316-9a0f-4de0-b5c8-46078f9e3ce9';
+		const recentId = '5f591316-9a0f-4de0-b5c8-46078f9ce3e9';
+		const dummyId = '6f591316-9a0f-4de0-b5c8-46078f9ce3e9';
+		await store.createQueued({
+			requestId: expiredId,
+			requestedAt: new Date(now - 25 * 60 * 60 * 1_000).toISOString(),
+			kind: 'tailored',
+		});
+		await store.createQueued({
+			requestId: recentId,
+			requestedAt: new Date(now - 60 * 60 * 1_000).toISOString(),
+			kind: 'tailored',
+		});
+		await store.createQueued({
+			requestId: dummyId,
+			requestedAt: new Date(now - 25 * 60 * 60 * 1_000).toISOString(),
+			kind: 'dummy',
+		});
+
+		expect(await store.cleanupExpiredTailoredJobs(24 * 60 * 60 * 1_000, now)).to.equal(1);
+		expect(await store.getJob(expiredId)).to.equal(undefined);
+		expect((await store.getJob(recentId))?.kind).to.equal('tailored');
+		expect((await store.getJob(dummyId))?.kind).to.equal('dummy');
+	});
 });

@@ -298,6 +298,12 @@ persistent volume. The frontend polls the status API and downloads the file
 when ready. Job status and generated PDFs survive pod restarts and routine
 deployments; they are retained until manually removed.
 
+The separate CV/cover-letter tailoring option is currently configured for
+Docker Compose only. It uses the optional local Ollama Compose profile; no
+Ollama workload or model endpoint is configured in this Minikube manifest.
+This keeps the Kubernetes deployment from unexpectedly downloading or running
+a multi-gigabyte model.
+
 Create the Grafana admin Secret once before applying the monitoring stack. This
 creates a local-only random password and does not display it:
 

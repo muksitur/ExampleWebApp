@@ -15,6 +15,8 @@ manifests deploy the application and its monitoring stack to Minikube.
 - Express and TypeScript API backed by MySQL and Sequelize.
 - RabbitMQ-backed background worker that generates a downloadable PDF of
   exactly 10,000,000 bytes.
+- Optional local Ollama workflow that uses source PDFs and job postings to
+  create tailored ATS-style CV and cover-letter drafts without a hosted model.
 - Docker multi-stage builds and Docker Compose services for the frontend, API,
   worker, MySQL, and RabbitMQ.
 - Kubernetes resources for application deployments, stateful services,
@@ -35,6 +37,7 @@ flowchart LR
     Worker -->|status + PDF files| PDFStore[(Shared persistent storage)]
     API -->|status + download| PDFStore
     Browser -->|poll status, download PDF| Nginx
+    Worker -.->|optional local inference| Ollama[Ollama model container]
 
     subgraph Monitoring
         Prometheus[Prometheus + kube-state-metrics]
@@ -65,6 +68,24 @@ volume for generated PDF files and job status records.
 
 The PDF is downloaded by the browser; this workflow does not email it.
 
+The optional application-document flow accepts a text-based CV PDF, a
+text-based cover-letter PDF, and either a supported job-board URL or pasted job
+description. The worker extracts the source text, asks the local Ollama model
+for factual ATS-friendly drafts, and returns separate CV and cover-letter
+PDFs. Scanned PDFs are not supported. The prompt instructs the model not to
+invent qualifications, but generated documents still require human review.
+
+For Docker Compose, Ollama is an opt-in `local-ai` profile and its port is not
+published to the host. Pull the model once; model weights are downloaded from
+Ollama's registry, but application documents and prompts remain inside the
+local Compose network and are not sent to a hosted AI provider. The input PDFs
+are removed after generation. Tailored outputs/status are removed after 24
+hours while the PDF worker is running. Job-board URL retrieval contacts only
+the allow-listed LinkedIn, Xing, StepStone, and Indeed domains; use pasted
+description text when a page requires login or cannot be fetched. Files are
+stored on local persistent storage until cleanup; deleting them does not
+guarantee secure erasure from the underlying disk or backups.
+
 ## Technology stack
 
 | Area | Technologies |
@@ -72,7 +93,8 @@ The PDF is downloaded by the browser; this workflow does not email it.
 | Frontend | React 18, TypeScript, Vite, React Router, Redux, Axios |
 | Backend | Node.js 22 container runtime, TypeScript, Express 4 |
 | Persistence | MySQL 8, Sequelize, named Docker volumes / Kubernetes PVCs |
-| Background processing | RabbitMQ 4.2, `amqplib`, PDFKit |
+| Background processing | RabbitMQ 4.2, `amqplib`, PDFKit, `pdf-parse` |
+| Optional local AI | Ollama local runtime and a locally stored model |
 | API description | OpenAPI 3 / Swagger UI |
 | Containers | Docker multi-stage builds, Docker Compose |
 | Orchestration | Kubernetes on Minikube |
@@ -140,6 +162,42 @@ docker compose down
 
 Do not add `-v` if you want to preserve local database, RabbitMQ, and PDF job
 data.
+
+Ollama is opt-in because local inference can consume substantial RAM and CPU.
+Normal app deploys do not start it. To use tailored document generation, start
+it explicitly; the first run downloads the Ollama container image (about 3.4
+GB in the current setup) and the configured model into persistent Docker
+storage. Later starts reuse both and do not make hosted AI requests:
+
+```sh
+# Start Ollama and ensure the configured local model is installed.
+npm --prefix mcp run client -- call start_local_ollama '{}'
+
+# Stop only Ollama after use; keeps the app, model files, and downloaded image.
+npm --prefix mcp run client -- call stop_local_ollama '{}'
+```
+
+Docker stores container image layers under its disk-backed data directory, and
+Ollama stores model files in the persistent `ollama-data` volume; neither
+multi-gigabyte download is copied wholesale into RAM. Ollama does use RAM for
+model inference, so generation may be slow or use swap on a machine with
+limited available memory. The Compose service unloads the model immediately
+after a request and limits inference to two CPU threads to leave more resources
+for the rest of the system; this trades generation speed for responsiveness.
+On this hardware, a tailored request can take many minutes. The worker allows
+up to 45 minutes per local inference request rather than prematurely retrying
+a slow generation.
+
+Then open **PDF tools** at `http://localhost:4802`, upload two text-based PDFs,
+and provide a supported job URL or paste the description. This local inference
+does not consume Copilot credits or use a hosted-model API, though it uses your
+computer's CPU/RAM/disk. The default 3B model is chosen for modest local
+hardware; generation may be slow on CPU. Ollama must be running with the model
+present before submitting. Compose binds the frontend to host loopback only.
+These are drafts, not guaranteed ATS results; verify all facts, dates, and
+formatting yourself. The direct MCP CLI does not accept or process CV files;
+use this page for tailored documents. This optional model service is not
+configured in the Minikube manifest; use the Docker Compose app for this feature.
 
 ### Minikube / Kubernetes
 
@@ -240,18 +298,24 @@ npm --prefix mcp run client -- call api_request '{"target":"docker","action":"he
 # Read the last 100 backend log lines from Docker Compose.
 npm --prefix mcp run client -- call get_application_logs '{"target":"docker","service":"backend","lines":100}'
 
-# Start every Docker Compose service (backend on internal port 4800,
-# frontend published at http://localhost:4802, plus databases and worker).
+# Start the default Docker Compose app services without optional Ollama.
 npm --prefix mcp run client -- call start_local_stack '{}'
 
-# Rebuild and start the full Docker Compose stack; this also makes the frontend
-# available at http://localhost:4802. The backend's port 4800 is internal to Docker.
+# Rebuild and start the app only. This does not start local Ollama.
 npm --prefix mcp run client -- call deploy_docker_changes '{}'
 
-# Stop only the Docker Compose backend and frontend together; dependencies stay up.
+# For tailored CV generation only: opt in to starting Ollama during deploy.
+# Local inference can consume substantial RAM and CPU.
+npm --prefix mcp run client -- call deploy_docker_changes '{"withLocalAi":true}'
+
+# Alternatively start or stop Ollama independently without stopping the app.
+npm --prefix mcp run client -- call start_local_ollama '{}'
+npm --prefix mcp run client -- call stop_local_ollama '{}'
+
+# Stop backend, frontend, and Ollama if running; databases and worker stay up.
 npm --prefix mcp run client -- call stop_local_app '{}'
 
-# Stop every Docker Compose service, including MySQL, RabbitMQ, and the worker.
+# Stop all Compose services, including optional Ollama; volumes and model remain.
 npm --prefix mcp run client -- call stop_local_stack '{}'
 
 # Start Minikube if needed, build/deploy images, and leave the profile running.
@@ -271,21 +335,24 @@ appropriate.
 
 `start_local_stack` and `deploy_docker_changes` manage the Docker Compose stack;
 they do not launch host-native `npm run start` processes. Compose publishes the
-frontend at `http://localhost:4802`. The backend listens on port `4800` inside
-the Compose network and is not published directly to the host; the frontend
-proxies API requests to it. `stop_local_app` stops the Compose backend and
-frontend together, freeing the frontend's host port while leaving MySQL,
-RabbitMQ, the PDF worker, and volumes running. `stop_local_stack` stops all
-Compose services while retaining volumes. Neither stop command kills
-host-native processes started manually in `1_backend/` or `2_frontend/`; stop
-those with Ctrl+C in the terminal where each `npm run start` is running.
+frontend only on host loopback at `http://localhost:4802`. The backend listens
+on port `4800` inside the Compose network and is not published directly to the
+host; the frontend proxies API requests to it. `stop_local_app` stops the
+Compose backend, frontend, and optional Ollama service, freeing the frontend's
+host port while leaving MySQL, RabbitMQ, the PDF worker, and volumes running.
+Prefer `stop_local_ollama` to release model memory while leaving the app up.
+`stop_local_stack` stops all Compose services, including Ollama, while retaining
+volumes. Neither stop command kills host-native processes started manually in
+`1_backend/` or `2_frontend/`; stop those with Ctrl+C in the terminal where
+each `npm run start` is running.
 
 `deploy_minikube_changes` starts the `example-k8s` profile if needed, builds
 images, updates image tags in `k8s/example-stack.yaml`, and waits for application
-rollouts. It leaves Minikube running. This can take several minutes; the CLI
-displays a waiting notice and allows up to 75 minutes for the operation. Let it
-finish before retrying. When you are done, call `stop_minikube` to stop the
-profile without deleting Kubernetes resources or persistent volumes. The
+rollouts. It streams progress for each stage to the terminal. It leaves Minikube
+running. This can take several minutes; the CLI allows up to 75 minutes for the
+operation. Let it finish before retrying. When you are done, call
+`stop_minikube` to stop the profile without deleting Kubernetes resources or
+persistent volumes. The
 deploy tool does not start the LoadBalancer tunnel. Run
 `minikube tunnel --profile=example-k8s` separately only when you need browser
 access to the Minikube LoadBalancer.
@@ -316,7 +383,7 @@ All application endpoints use the `/example/v1` prefix.
 | Todos | `POST /todo`, `GET /todo/read-all`, `GET /todo/{uuidTodo}`, `PUT /todo/{uuidTodo}`, `DELETE /todo/{uuidTodo}` |
 | Stories | `POST /story`, `GET /story/read-all`, `GET /story/{uuidStory}`, `DELETE /story/{uuidStory}` |
 | Tasks | `POST /task`, `GET /task/read-all`, `GET /task/{uuidTask}`, `DELETE /task/{uuidTask}` |
-| PDF jobs | `POST /pdf-requests`, `GET /pdf-requests/{requestId}`, `GET /pdf-requests/{requestId}/download` |
+| PDF jobs | `POST /pdf-requests`, `POST /pdf-requests/tailored` (multipart upload), `GET /pdf-requests/{requestId}`, `GET /pdf-requests/{requestId}/download`, `GET /pdf-requests/{requestId}/download/{cv\|cover-letter}` |
 | API documentation | `GET /swagger`, `GET /swagger.json`, `GET /swagger.yaml` |
 
 The API documentation is also served as Swagger UI at `/example/v1/swagger`.
@@ -386,8 +453,9 @@ check the test setup before running the full suite.
 - **Single-replica backend:** the API remains at one replica in the sample
   deployment because the application starts in-process story/task background
   work. Scaling it without redesigning that work could run duplicate jobs.
-- **Storage lifecycle:** generated PDFs and status files are retained; there is
-  no automatic cleanup policy. Repeated jobs consume disk space.
+- **Storage lifecycle:** dummy PDFs remain until manually removed. Tailored
+  source PDFs are removed after generation, and tailored output/status files
+  expire after 24 hours while the worker is running.
 - **Learning environment:** Minikube and the included single-node database are
   for local development/demo use, not high availability.
 

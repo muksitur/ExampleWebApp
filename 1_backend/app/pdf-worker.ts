@@ -16,8 +16,10 @@ import {
 } from './service/pdf-request.service';
 import { createDummyPdf } from './service/pdf-generation.service';
 import { pdfJobStore } from './service/pdf-job-storage.service';
+import { prepareTailoredDocuments } from './service/tailored-document.service';
 
 const MAX_RETRIES = 3;
+const TAILORED_JOB_RETENTION_MS = 24 * 60 * 60 * 1_000;
 
 function parseJob(content: Buffer): PdfRequestJob {
 	const parsed: unknown = JSON.parse(content.toString('utf8'));
@@ -30,6 +32,7 @@ function parseJob(content: Buffer): PdfRequestJob {
 		typeof job.requestId !== 'string'
 		|| !isValidRequestId(job.requestId)
 		|| typeof job.requestedAt !== 'string'
+		|| (job.kind !== undefined && job.kind !== 'dummy' && job.kind !== 'tailored')
 	) {
 		throw new Error('Invalid PDF request message');
 	}
@@ -37,10 +40,16 @@ function parseJob(content: Buffer): PdfRequestJob {
 	return {
 		requestId: job.requestId,
 		requestedAt: job.requestedAt,
+		...(job.kind === 'dummy' || job.kind === 'tailored' ? { kind: job.kind } : {}),
 	};
 }
 
-async function retryOrFail(channel: ConfirmChannel, message: ConsumeMessage, job: PdfRequestJob) {
+async function retryOrFail(
+	channel: ConfirmChannel,
+	message: ConsumeMessage,
+	job: PdfRequestJob,
+	failure: unknown
+) {
 	const retryCountValue = Number(message.properties.headers?.['x-retry-count'] ?? 0);
 	const retryCount = Number.isInteger(retryCountValue) && retryCountValue >= 0
 		? retryCountValue
@@ -49,10 +58,15 @@ async function retryOrFail(channel: ConfirmChannel, message: ConsumeMessage, job
 	if (retryCount >= MAX_RETRIES) {
 		console.error(`[PDF] Request ${job.requestId} exhausted retries; moving it to ${PDF_FAILED_QUEUE}`);
 		try {
+			if (job.kind === 'tailored') {
+				await pdfJobStore.removeTailoredInputs(job.requestId);
+			}
 			await pdfJobStore.setStatus(
 				job,
 				'failed',
-				'PDF generation failed after multiple attempts.'
+				job.kind === 'tailored' && failure instanceof Error
+					? failure.message
+					: 'PDF generation failed after multiple attempts.'
 			);
 		} catch (error) {
 			console.error(`[PDF] Failed to record terminal status for ${job.requestId}`, error);
@@ -93,18 +107,45 @@ async function processMessage(channel: ConfirmChannel, message: ConsumeMessage) 
 
 	try {
 		await pdfJobStore.setStatus(job, 'processing');
-		const pdf = await createDummyPdf(job.requestId);
-		await pdfJobStore.writePdf(job.requestId, pdf);
+		if (job.kind === 'tailored') {
+			const source = await pdfJobStore.getTailoredInputs(job.requestId);
+			const { cvPdf, coverLetterPdf } = await prepareTailoredDocuments({
+				cvPdf: source.cv,
+				coverLetterPdf: source.coverLetter,
+				...source.input,
+			});
+			await Promise.all([
+				pdfJobStore.writeTailoredPdf(job.requestId, 'cv', cvPdf),
+				pdfJobStore.writeTailoredPdf(job.requestId, 'cover-letter', coverLetterPdf),
+				pdfJobStore.removeTailoredInputs(job.requestId),
+			]);
+		} else {
+			const pdf = await createDummyPdf(job.requestId);
+			await pdfJobStore.writePdf(job.requestId, pdf);
+		}
 		await pdfJobStore.setStatus(job, 'ready');
 		channel.ack(message);
 		console.log(`[PDF] Request ${job.requestId} PDF generated and ready for download`);
 	} catch (error) {
 		console.error(`[PDF] Request ${job.requestId} processing failed`, error);
-		await retryOrFail(channel, message, job);
+		await retryOrFail(channel, message, job, error);
 	}
 }
 
 async function startWorker() {
+	const cleanupTailoredJobs = async () => {
+		try {
+			const removed = await pdfJobStore.cleanupExpiredTailoredJobs(TAILORED_JOB_RETENTION_MS);
+			if (removed > 0) {
+				console.log(`[PDF] Removed ${removed} expired tailored-document job(s)`);
+			}
+		} catch (error) {
+			console.error('[PDF] Failed to remove expired tailored-document jobs', error);
+		}
+	};
+	await cleanupTailoredJobs();
+	setInterval(() => void cleanupTailoredJobs(), 60 * 60 * 1_000).unref();
+
 	const connection = await connectToRabbitMq();
 	connection.on('close', () => console.error('[PDF] RabbitMQ worker connection closed'));
 

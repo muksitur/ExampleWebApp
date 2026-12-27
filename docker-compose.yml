@@ -44,6 +44,8 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
       PDF_STORAGE_DIR: /var/lib/example/pdf-jobs
     volumes:
       - pdf-job-data:/var/lib/example/pdf-jobs
@@ -69,6 +71,8 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
       PDF_STORAGE_DIR: /var/lib/example/pdf-jobs
     volumes:
       - pdf-job-data:/var/lib/example/pdf-jobs
@@ -77,12 +81,22 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    profiles: ["local-ai"]
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_KEEP_ALIVE: "0"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
   example-frontend:
     build:
       context: ./2_frontend
     image: muksitur/example-frontend:0.1.9
     ports:
-      - "4802:80"
+      - "127.0.0.1:4802:80"
     environment:
       BACKEND_UPSTREAM: example-backend
     depends_on:
@@ -94,3 +108,4 @@ volumes:
   mysql-data:
   rabbitmq-data:
   pdf-job-data:
+  ollama-data:

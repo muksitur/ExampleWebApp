@@ -10,7 +10,9 @@ const TOOL_TIMEOUTS_MS: Record<string, number> = {
 	start_local_stack: 6 * 60 * 1000,
 	stop_local_stack: 4 * 60 * 1000,
 	stop_local_app: 4 * 60 * 1000,
-	deploy_docker_changes: 16 * 60 * 1000,
+	start_local_ollama: 110 * 60 * 1000,
+	stop_local_ollama: 4 * 60 * 1000,
+	deploy_docker_changes: 110 * 60 * 1000,
 	deploy_minikube_changes: 75 * 60 * 1000,
 	stop_minikube: 6 * 60 * 1000,
 };
@@ -64,9 +66,15 @@ async function main() {
 		}
 		const timeout = TOOL_TIMEOUTS_MS[toolName!];
 		if (timeout) {
-			process.stderr.write(
-				`Waiting for ${toolName}; this may take up to ${Math.ceil(timeout / 60_000)} minutes.\n`
-			);
+			if (toolName === "deploy_docker_changes" || toolName === "deploy_minikube_changes") {
+				process.stderr.write(
+					`Waiting for ${toolName}; live deployment progress will be shown below.\n`
+				);
+			} else {
+				process.stderr.write(
+					`Waiting for ${toolName}; this may take up to ${Math.ceil(timeout / 60_000)} minutes.\n`
+				);
+			}
 		}
 		const toolResult = await client.callTool({
 			name: toolName!,

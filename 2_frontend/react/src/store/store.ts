@@ -1,5 +1,7 @@
-import axios, { type AxiosResponse } from "axios";
-import { createStore, type Dispatch } from "redux";
+import axios from "axios";
+import type { AxiosResponse } from "axios";
+import { createStore } from "redux";
+import type { Dispatch } from "redux";
 
 const baseUrl = "/example/v1";
 
@@ -29,11 +31,13 @@ export interface PdfRequestResponse {
 	requestId: string;
 	status: PdfJobStatus;
 	message: string;
+	kind?: "dummy" | "tailored";
 }
 
 export interface PdfStatusResponse {
 	requestId: string;
 	status: PdfJobStatus;
+	kind?: "dummy" | "tailored";
 	message?: string;
 }
 
@@ -96,6 +100,16 @@ export async function createPdfRequest(): Promise<PdfRequestResponse> {
 	return response.data;
 }
 
+export async function createTailoredPdfRequest(
+	formData: FormData
+): Promise<PdfRequestResponse> {
+	const response = await axios.post<PdfRequestResponse>(
+		`${baseUrl}/pdf-requests/tailored`,
+		formData
+	);
+	return response.data;
+}
+
 export async function getPdfRequestStatus(requestId: string): Promise<PdfStatusResponse> {
 	const response = await axios.get<PdfStatusResponse>(
 		`${baseUrl}/pdf-requests/${encodeURIComponent(requestId)}`
@@ -106,6 +120,19 @@ export async function getPdfRequestStatus(requestId: string): Promise<PdfStatusR
 export async function downloadPdfRequest(requestId: string): Promise<Blob> {
 	const response = await axios.get<Blob>(
 		`${baseUrl}/pdf-requests/${encodeURIComponent(requestId)}/download`,
+		{ responseType: "blob" }
+	);
+	return response.data;
+}
+
+export async function downloadTailoredPdfRequest(
+	requestId: string,
+	document: "cv" | "cover-letter"
+): Promise<Blob> {
+	const response = await axios.get<Blob>(
+		`${baseUrl}/pdf-requests/${encodeURIComponent(
+			requestId
+		)}/download/${document}`,
 		{ responseType: "blob" }
 	);
 	return response.data;

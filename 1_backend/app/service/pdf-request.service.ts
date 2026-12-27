@@ -9,6 +9,7 @@ const requestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-
 export interface PdfRequestJob {
 	requestId: string;
 	requestedAt: string;
+	kind?: 'dummy' | 'tailored';
 }
 
 export function isValidRequestId(requestId: string) {

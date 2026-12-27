@@ -103,4 +103,87 @@ describe('PDF request API', function () {
 		const jobs = await readdir(directory);
 		expect(jobs).to.deep.equal([]);
 	});
+
+	it('queues PDF inputs for local tailored-document generation', async function () {
+		const queued: PdfRequestJob[] = [];
+		const cv = Buffer.from('%PDF-1.7\nCV contents\n%%EOF');
+		const coverLetter = Buffer.from('%PDF-1.7\nCover letter contents\n%%EOF');
+		const jobDescription = 'A software engineering role requiring TypeScript, APIs, and reliable teamwork. '.repeat(2);
+		const response = await request(createTestApp(async (job) => {
+			queued.push(job);
+		}))
+			.post('/tailored')
+			.attach('cv', cv, { filename: 'cv.pdf', contentType: 'application/pdf' })
+			.attach('coverLetter', coverLetter, { filename: 'cover-letter.pdf', contentType: 'application/pdf' })
+			.field('jobDescription', jobDescription)
+			.expect(202);
+
+		expect(response.body.kind).to.equal('tailored');
+		expect(queued).to.have.length(1);
+		expect(queued[0].kind).to.equal('tailored');
+		expect(await jobStore.getTailoredInputs(response.body.requestId)).to.deep.equal({
+			cv,
+			coverLetter,
+			input: { jobDescription: jobDescription.trim() },
+		});
+	});
+
+	it('rejects disallowed job URLs and invalid document bytes before queueing', async function () {
+		const enqueue = async () => {
+			throw new Error('The invalid job should not be queued');
+		};
+		const cv = Buffer.from('%PDF-1.7\nCV contents\n%%EOF');
+		const coverLetter = Buffer.from('%PDF-1.7\nCover letter contents\n%%EOF');
+		const app = createTestApp(enqueue);
+
+		await request(app)
+			.post('/tailored')
+			.attach('cv', cv, { filename: 'cv.pdf', contentType: 'application/pdf' })
+			.attach('coverLetter', coverLetter, { filename: 'cover-letter.pdf', contentType: 'application/pdf' })
+			.field('jobUrl', 'http://127.0.0.1/admin')
+			.expect(400);
+
+		await request(app)
+			.post('/tailored')
+			.attach('cv', Buffer.from('not a PDF'), { filename: 'cv.pdf', contentType: 'application/pdf' })
+			.attach('coverLetter', coverLetter, { filename: 'cover-letter.pdf', contentType: 'application/pdf' })
+			.field('jobDescription', 'A sufficiently long job posting description '.repeat(3))
+			.expect(400);
+	});
+
+	it('serves tailored PDFs only after the tailored job is ready', async function () {
+		const job: PdfRequestJob = {
+			requestId,
+			requestedAt: new Date().toISOString(),
+			kind: 'tailored',
+		};
+		await jobStore.createQueued(job);
+		await jobStore.writeTailoredPdf(requestId, 'cv', Buffer.from('%PDF-1.7\nCV\n%%EOF'));
+		await jobStore.writeTailoredPdf(requestId, 'cover-letter', Buffer.from('%PDF-1.7\nLetter\n%%EOF'));
+
+		await request(createTestApp(async () => undefined))
+			.get(`/${requestId}/download/cv`)
+			.expect(409);
+
+		await jobStore.setStatus(job, 'ready');
+		await request(createTestApp(async () => undefined))
+			.get(`/${requestId}`)
+			.expect(200)
+			.expect(({ body }) => {
+				expect(body.kind).to.equal('tailored');
+				expect(body.status).to.equal('ready');
+			});
+
+		await request(createTestApp(async () => undefined))
+			.get(`/${requestId}/download/cv`)
+			.expect(200)
+			.expect('Content-Type', /application\/pdf/)
+			.expect('Content-Disposition', /tailored-cv\.pdf/);
+
+		await request(createTestApp(async () => undefined))
+			.get(`/${requestId}/download/cover-letter`)
+			.expect(200)
+			.expect('Content-Type', /application\/pdf/)
+			.expect('Content-Disposition', /tailored-cover-letter\.pdf/);
+	});
 });

@@ -51,6 +51,9 @@ type ApiAction = typeof API_ACTIONS[number];
 function commandError(error: unknown): string {
 	if (error && typeof error === "object") {
 		const item = error as { stderr?: unknown; message?: unknown };
+		if (typeof item.message === "string" && /maxBuffer/i.test(item.message)) {
+			return `${item.message}. Docker progress output exceeded the MCP command capture limit.`;
+		}
 		if (typeof item.stderr === "string" && item.stderr.trim()) {
 			return item.stderr.trim().slice(-4000);
 		}
@@ -83,6 +86,75 @@ async function run(
 	}
 }
 
+async function runStreaming(
+	command: string,
+	args: string[],
+	timeout: number
+): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, {
+			cwd: PROJECT_ROOT,
+			env: process.env,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const captureLimit = 8_000;
+		let stdout = "";
+		let stderr = "";
+		let timedOut = false;
+		let settled = false;
+		let killTimer: NodeJS.Timeout | undefined;
+
+		const cleanup = () => {
+			clearTimeout(timeoutTimer);
+			if (killTimer) {
+				clearTimeout(killTimer);
+			}
+		};
+		const finish = (action: () => void) => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			cleanup();
+			action();
+		};
+		const timeoutTimer = setTimeout(() => {
+			timedOut = true;
+			child.kill("SIGTERM");
+			killTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+		}, timeout);
+		const collect = (chunk: Buffer, current: string) =>
+			`${current}${chunk.toString("utf8")}`.slice(-captureLimit);
+
+		child.stdout.on("data", (chunk: Buffer) => {
+			process.stderr.write(chunk);
+			stdout = collect(chunk, stdout);
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			process.stderr.write(chunk);
+			stderr = collect(chunk, stderr);
+		});
+		child.once("error", (error) => {
+			finish(() => reject(new Error(`${command} failed: ${commandError(error)}`)));
+		});
+		child.once("close", (code, signal) => {
+			const output = [stdout, stderr].filter(Boolean).join("\n").trim();
+			if (timedOut) {
+				finish(() => reject(new Error(
+					`${command} timed out after ${Math.ceil(timeout / 60_000)} minutes.` +
+					(output ? ` Last output: ${output.slice(-4_000)}` : "")
+				)));
+			} else if (code !== 0) {
+				finish(() => reject(new Error(
+					`${command} failed: ${output.slice(-4_000) || `exit ${signal ?? code}`}`
+				)));
+			} else {
+				finish(() => resolve(output));
+			}
+		});
+	});
+}
+
 function result(value: unknown) {
 	const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
 	return { content: [{ type: "text" as const, text: text || "Done." }] };
@@ -112,6 +184,16 @@ async function updateKubernetesImageTags(tag: string) {
 	await rename(temporaryPath, MANIFEST_PATH);
 }
 
+async function runMinikubeDeploymentStep(
+	label: string,
+	command: string,
+	args: string[],
+	timeout: number
+): Promise<string> {
+	process.stderr.write(`\n[Minikube deploy] ${label}\n`);
+	return runStreaming(command, args, timeout);
+}
+
 async function deployMinikube() {
 	if (minikubeDeploymentRunning) {
 		throw new Error("A Minikube deployment is already running in this MCP server.");
@@ -119,29 +201,62 @@ async function deployMinikube() {
 	minikubeDeploymentRunning = true;
 	try {
 		const tag = `mcp-${Date.now()}`;
-		await run("minikube", ["start", "--profile=example-k8s"], 600_000);
-		await run("docker", [
-			"build",
-			"-t", `muksitur/example-backend:${tag}`,
-			"-f", "1_backend/Dockerfile",
-			"1_backend",
-		], 600_000);
-		await run("docker", [
-			"build",
-			"-t", `muksitur/example-frontend:${tag}`,
-			"-f", "2_frontend/Dockerfile",
-			"2_frontend",
-		], 600_000);
-		await run("minikube", [
-			"image", "load", "--profile=example-k8s", `muksitur/example-backend:${tag}`,
-		], 600_000);
-		await run("minikube", [
-			"image", "load", "--profile=example-k8s", `muksitur/example-frontend:${tag}`,
-		], 600_000);
+		process.stderr.write(
+			`Starting Minikube deployment with image tag ${tag}. Live command output follows.\n`
+		);
+		await runMinikubeDeploymentStep(
+			"Starting profile example-k8s",
+			"minikube",
+			["start", "--profile=example-k8s"],
+			600_000
+		);
+		await runMinikubeDeploymentStep(
+			"Building backend image",
+			"docker",
+			[
+				"build",
+				"-t", `muksitur/example-backend:${tag}`,
+				"-f", "1_backend/Dockerfile",
+				"1_backend",
+			],
+			600_000
+		);
+		await runMinikubeDeploymentStep(
+			"Building frontend image",
+			"docker",
+			[
+				"build",
+				"-t", `muksitur/example-frontend:${tag}`,
+				"-f", "2_frontend/Dockerfile",
+				"2_frontend",
+			],
+			600_000
+		);
+		await runMinikubeDeploymentStep(
+			"Loading backend image into Minikube",
+			"minikube",
+			[
+				"image", "load", "--profile=example-k8s", `muksitur/example-backend:${tag}`,
+			],
+			600_000
+		);
+		await runMinikubeDeploymentStep(
+			"Loading frontend image into Minikube",
+			"minikube",
+			[
+				"image", "load", "--profile=example-k8s", `muksitur/example-frontend:${tag}`,
+			],
+			600_000
+		);
 		await updateKubernetesImageTags(tag);
-		await run("kubectl", [
-			"--context=example-k8s", "apply", "-f", "k8s/example-stack.yaml",
-		], 120_000);
+		await runMinikubeDeploymentStep(
+			"Applying Kubernetes manifests",
+			"kubectl",
+			[
+				"--context=example-k8s", "apply", "-f", "k8s/example-stack.yaml",
+			],
+			120_000
+		);
 
 		const rollouts = [
 			"deployment/example-backend",
@@ -150,11 +265,17 @@ async function deployMinikube() {
 		];
 		const rolloutOutput: string[] = [];
 		for (const resource of rollouts) {
-			rolloutOutput.push(await run("kubectl", [
-				"--context=example-k8s", "-n", "example", "rollout", "status",
-				resource, "--timeout=5m",
-			], 330_000));
+			rolloutOutput.push(await runMinikubeDeploymentStep(
+				`Waiting for rollout ${resource}`,
+				"kubectl",
+				[
+					"--context=example-k8s", "-n", "example", "rollout", "status",
+					resource, "--timeout=5m",
+				],
+				330_000
+			));
 		}
+		process.stderr.write(`\nMinikube deployment completed with image tag ${tag}.\n`);
 		return { tag, output: rolloutOutput.filter(Boolean) };
 	} finally {
 		minikubeDeploymentRunning = false;
@@ -348,6 +469,96 @@ async function getWorkloadHealth(target: LogTarget) {
 	]);
 }
 
+async function ensureLocalOllamaModel(): Promise<string> {
+	const composeArgs = ["compose", "--profile", "local-ai", "exec", "-T", "ollama"];
+	let modelList: string | undefined;
+	let lastReadinessError: unknown;
+
+	for (let attempt = 0; attempt < 60; attempt += 1) {
+		try {
+			modelList = await run("docker", [...composeArgs, "ollama", "list"], 10_000);
+			break;
+		} catch (error) {
+			lastReadinessError = error;
+			await delay(1_000);
+		}
+	}
+
+	if (modelList === undefined) {
+		throw new Error(
+			`Ollama did not become ready within 60 seconds: ${commandError(lastReadinessError)}`
+		);
+	}
+
+	const model = await run("docker", [
+		...composeArgs,
+		"sh",
+		"-c",
+		'printf "%s" "${OLLAMA_MODEL:-qwen2.5:3b}"',
+	]);
+	if (!model) {
+		throw new Error("OLLAMA_MODEL is empty; set it in the root .env file.");
+	}
+
+	const installed = modelList
+		.split(/\r?\n/)
+		.slice(1)
+		.some((line) => line.trim().split(/\s+/)[0] === model);
+	if (installed) {
+		return `Ollama is ready; model "${model}" is already available.`;
+	}
+
+	process.stderr.write(
+		`Ollama model "${model}" is missing; downloading it into the persistent Docker volume.\n`
+	);
+	const pullOutput = await runStreaming("docker", [
+		...composeArgs,
+		"ollama",
+		"pull",
+		model,
+	], 45 * 60_000);
+	return `Downloaded Ollama model "${model}".${pullOutput ? `\n${pullOutput}` : ""}`;
+}
+
+async function startLocalOllama(): Promise<string> {
+	process.stderr.write(
+		"Starting Ollama. Live Docker progress follows; the first run downloads a multi-gigabyte image.\n"
+	);
+	const composeOutput = await runStreaming("docker", [
+		"compose",
+		"--progress",
+		"plain",
+		"--profile",
+		"local-ai",
+		"up",
+		"-d",
+		"ollama",
+	], 60 * 60_000);
+	process.stderr.write("Ollama is running; checking that the configured model is available.\n");
+	const ollamaOutput = await ensureLocalOllamaModel();
+	return [composeOutput, ollamaOutput].filter(Boolean).join("\n");
+}
+
+async function deployDockerStack(withLocalAi: boolean): Promise<string> {
+	process.stderr.write("Building and starting the Docker Compose app services.\n");
+	const composeOutput = await runStreaming("docker", [
+		"compose",
+		"--progress",
+		"plain",
+		...(withLocalAi ? ["--profile", "local-ai"] : []),
+		"up",
+		"-d",
+		"--build",
+	], 60 * 60_000);
+	if (!withLocalAi) {
+		return composeOutput;
+	}
+
+	process.stderr.write("App deployment is complete; checking Ollama and its local model.\n");
+	const ollamaOutput = await ensureLocalOllamaModel();
+	return [composeOutput, ollamaOutput].filter(Boolean).join("\n");
+}
+
 async function main() {
 	await mkdir(RUNTIME_DIR, { recursive: true, mode: 0o700 });
 	const server = new McpServer({
@@ -356,7 +567,7 @@ async function main() {
 	});
 
 	server.registerTool("start_local_stack", {
-		description: "Start the full Docker Compose stack, including the backend, frontend, worker, MySQL, and RabbitMQ. Publishes the frontend at localhost:4802; backend port 4800 is internal to Docker. Preserves named volumes.",
+		description: "Start the default Docker Compose app services, without the opt-in Ollama profile. Publishes the frontend at localhost:4802; backend port 4800 is internal to Docker. Preserves named volumes.",
 		inputSchema: {},
 	}, async () => {
 		try {
@@ -367,23 +578,48 @@ async function main() {
 	});
 
 	server.registerTool("stop_local_stack", {
-		description: "Stop this repository's Docker Compose services without deleting containers, volumes, or data.",
+		description: "Stop all this repository's Docker Compose services, including Ollama if its optional profile is running. Preserves containers, volumes, and data.",
 		inputSchema: {},
 	}, async () => {
 		try {
-			return result(await run("docker", ["compose", "stop"], 180_000));
+			return result(await run("docker", ["compose", "--profile", "local-ai", "stop"], 180_000));
 		} catch (error) {
 			return failure(error);
 		}
 	});
 
 	server.registerTool("stop_local_app", {
-		description: "Stop only the Docker Compose backend and frontend services. This frees the frontend's localhost:4802 port and leaves MySQL, RabbitMQ, the PDF worker, and volumes running. Does not stop host-native npm processes.",
+		description: "Stop the Docker Compose backend and frontend, freeing localhost:4802, and stop Ollama if its optional profile is running. Leave MySQL, RabbitMQ, the PDF worker, and volumes running. Does not stop host-native npm processes.",
 		inputSchema: {},
 	}, async () => {
 		try {
 			return result(await run("docker", [
-				"compose", "stop", "example-backend", "example-frontend",
+				"compose", "--profile", "local-ai", "stop",
+				"example-backend", "example-frontend", "ollama",
+			], 180_000));
+		} catch (error) {
+			return failure(error);
+		}
+	});
+
+	server.registerTool("start_local_ollama", {
+		description: "Start only the optional local Ollama service and ensure the configured model is installed. The first run may download a multi-gigabyte image and model, and inference uses local RAM/CPU. Does not rebuild or stop the app.",
+		inputSchema: {},
+	}, async () => {
+		try {
+			return result(await startLocalOllama());
+		} catch (error) {
+			return failure(error);
+		}
+	});
+
+	server.registerTool("stop_local_ollama", {
+		description: "Stop only the local Ollama container to release its RAM/CPU use. Does not stop the app or delete the downloaded image/model. Any active tailored-document generation will be interrupted.",
+		inputSchema: {},
+	}, async () => {
+		try {
+			return result(await run("docker", [
+				"compose", "--profile", "local-ai", "stop", "ollama",
 			], 180_000));
 		} catch (error) {
 			return failure(error);
@@ -391,18 +627,18 @@ async function main() {
 	});
 
 	server.registerTool("deploy_docker_changes", {
-		description: "Build and start the full Docker Compose stack. Publishes the frontend at localhost:4802; backend port 4800 is internal to Docker. Does not remove volumes.",
-		inputSchema: {},
-	}, async () => {
+		description: "Build and start the Docker Compose app. Ollama is not started by default; pass withLocalAi=true only when you want to run the local model. Local inference can use substantial RAM/CPU. Does not remove volumes.",
+		inputSchema: { withLocalAi: z.boolean().optional() },
+	}, async ({ withLocalAi }) => {
 		try {
-			return result(await run("docker", ["compose", "up", "-d", "--build"], 900_000));
+			return result(await deployDockerStack(withLocalAi === true));
 		} catch (error) {
 			return failure(error);
 		}
 	});
 
 	server.registerTool("deploy_minikube_changes", {
-		description: "Starts the fixed example-k8s Minikube profile if stopped and leaves it running; builds fresh tagged images and deploys to the example namespace. This edits k8s/example-stack.yaml image tags. Does not start the LoadBalancer tunnel or delete persistent claims.",
+		description: "Starts the fixed example-k8s Minikube profile if stopped and leaves it running; streams progress while building fresh tagged images, loading them into Minikube, and deploying to the example namespace. This edits k8s/example-stack.yaml image tags. Does not start the LoadBalancer tunnel or delete persistent claims.",
 		inputSchema: {},
 	}, async () => {
 		try {
